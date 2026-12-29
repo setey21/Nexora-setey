@@ -1,0 +1,33 @@
+{
+  "name": "nexora-super-admin-backend",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "node --watch --watch-path=src src/server.js",
+    "start": "node src/server.js",
+    "migrate": "node scripts/apply-migrations.mjs",
+    "seed": "node scripts/seed-super-admin.mjs",
+    "seed:company-roles": "node scripts/seed-company-starter-roles.mjs",
+    "provision": "node scripts/provision-owner.js",
+    "phase1:provision-test-role": "node scripts/provision-phase1-test-role.mjs",
+    "stage2:security-evidence": "node scripts/stage2-security-evidence.mjs",
+    "test:verify-target": "node scripts/verify-test-target.mjs",
+    "test:schema-baseline": "node scripts/test-schema-baseline.mjs inspect",
+    "test:schema-baseline:establish": "node scripts/test-schema-baseline.mjs establish",
+    "test:migrate:employee": "node scripts/apply-test-employee-migration.mjs",
+    "test": "node scripts/run-unit-tests.mjs",
+    "test:integration": "node scripts/run-integration-tests.mjs"
+  },
+  "dependencies": {
+    "bcryptjs": "^3.0.2",
+    "cookie-parser": "^1.4.7",
+    "cors": "^2.8.5",
+    "dotenv": "^16.6.1",
+    "express": "^5.1.0",
+    "helmet": "^8.1.0",
+    "nodemailer": "^7.0.12",
+    "pg": "^8.16.3",
+    "zod": "^4.1.12"
+  },
+  "engines": { "node": ">=20" }
+}

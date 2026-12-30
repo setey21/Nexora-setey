@@ -4,9 +4,17 @@ import { pool, query } from '../config/db.js';
 import { requireCompanyAuth, logCompanyAudit } from '../middleware/companyAuth.js';
 import { nextDocumentNumber } from '../services/documentSequence.js';
 import { applyStockMovement } from '../services/stockLedger.js';
+import { hasCompanyPermission } from './company.js';
 
 const router = Router();
 router.use(requireCompanyAuth);
+router.use(async (req, res, next) => {
+  const code = req.method === 'GET' ? 'modules.read' : 'modules.update';
+  if (!await hasCompanyPermission(req, code)) {
+    return res.status(403).json({ error: 'Permission denied.', code: 'PERMISSION_DENIED' });
+  }
+  next();
+});
 
 const uuidSchema = z.string().uuid();
 
@@ -118,6 +126,47 @@ router.get('/purchase-orders/:id', async (req, res) => {
   res.json({ success: true, data: { ...headerRes.rows[0], lines: linesRes.rows } });
 });
 
+async function assertSupplierParty(client, companyId, supplierId) {
+  if (!supplierId) return;
+  const res = await client.query(`
+    SELECT id FROM public.erp_parties
+    WHERE company_id = $1 AND id = $2 AND party_type = 'SUPPLIER'
+  `, [companyId, supplierId]);
+  if (!res.rowCount) {
+    const err = new Error('Supplier party not found for this company.');
+    err.status = 400;
+    err.code = 'INVALID_SUPPLIER_PARTY';
+    throw err;
+  }
+}
+
+async function assertPurchaseStoreAndItems(client, companyId, storeId, lines) {
+  if (storeId) {
+    const store = await client.query(
+      `SELECT id FROM public.erp_stores WHERE company_id=$1 AND id=$2 AND status='ACTIVE'`,
+      [companyId, storeId]
+    );
+    if (!store.rowCount) {
+      const err = new Error('Store not found for this company or store is inactive.');
+      err.status = 400;
+      err.code = 'INVALID_STORE';
+      throw err;
+    }
+  }
+  const itemIds = [...new Set(lines.map(line => line.itemId).filter(Boolean))];
+  const items = await client.query(
+    `SELECT id FROM public.erp_items
+     WHERE company_id=$1 AND id=ANY($2::uuid[]) AND status='ACTIVE'`,
+    [companyId, itemIds]
+  );
+  if (items.rowCount !== itemIds.length) {
+    const err = new Error('One or more trade elements do not belong to this company or are inactive.');
+    err.status = 400;
+    err.code = 'INVALID_PURCHASE_ITEM';
+    throw err;
+  }
+}
+
 router.post('/purchase-orders', async (req, res) => {
   const parsed = createPoSchema.safeParse(req.body);
   if (!parsed.success) return res.status(400).json({ error: parsed.error.issues });
@@ -129,6 +178,8 @@ router.post('/purchase-orders', async (req, res) => {
   const client = await pool.connect();
   try {
     await client.query('BEGIN');
+    await assertSupplierParty(client, companyId, parsed.data.supplierId);
+    await assertPurchaseStoreAndItems(client, companyId, parsed.data.storeId, parsed.data.lines);
     const orderNumber = await nextDocumentNumber(client, { companyId, moduleKey: 'purchase_order' });
 
     const poRes = await client.query(`
@@ -185,6 +236,7 @@ router.post('/purchase-orders', async (req, res) => {
     res.status(201).json({ success: true, data: { ...po, lines: insertedLines } });
   } catch (err) {
     await client.query('ROLLBACK');
+    if (err.status) return res.status(err.status).json({ error: err.message, code: err.code });
     throw err;
   } finally {
     client.release();
@@ -246,6 +298,8 @@ router.post('/goods-receipts', async (req, res) => {
   const client = await pool.connect();
   try {
     await client.query('BEGIN');
+    await assertSupplierParty(client, companyId, parsed.data.supplierId);
+    await assertPurchaseStoreAndItems(client, companyId, parsed.data.storeId, parsed.data.lines);
     const receiptNumber = await nextDocumentNumber(client, { companyId, moduleKey: 'goods_receipt' });
 
     const grnRes = await client.query(`
@@ -293,6 +347,7 @@ router.post('/goods-receipts', async (req, res) => {
     res.status(201).json({ success: true, data: { ...grn, lines: insertedLines } });
   } catch (err) {
     await client.query('ROLLBACK');
+    if (err.status) return res.status(err.status).json({ error: err.message, code: err.code });
     throw err;
   } finally {
     client.release();
@@ -330,6 +385,29 @@ router.post('/goods-receipts/:id/confirm', async (req, res) => {
 
     const movements = [];
     for (const line of linesRes.rows) {
+      if (grn.purchase_order_id) {
+        const poLine = await client.query(`
+          SELECT quantity,received_quantity
+          FROM public.erp_purchase_order_lines
+          WHERE company_id=$1 AND purchase_order_id=$2 AND item_id=$3
+          FOR UPDATE
+        `, [companyId, grn.purchase_order_id, line.item_id]);
+        if (!poLine.rowCount) {
+          await client.query('ROLLBACK');
+          return res.status(400).json({
+            error: 'Received item does not belong to the selected purchase order.',
+            code: 'INVALID_GOODS_RECEIPT_ITEM'
+          });
+        }
+        const remaining = Number(poLine.rows[0].quantity) - Number(poLine.rows[0].received_quantity);
+        if (Number(line.quantity) > remaining) {
+          await client.query('ROLLBACK');
+          return res.status(409).json({
+            error: `Cannot receive ${line.quantity} for item ${line.item_id}; only ${remaining} remains.`,
+            code: 'EXCEEDS_PURCHASE_ORDER_QUANTITY'
+          });
+        }
+      }
       const moved = await applyStockMovement(client, {
         companyId,
         storeId: grn.store_id,

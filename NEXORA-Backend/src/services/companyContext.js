@@ -20,6 +20,8 @@ export async function withCompanyContext(client, companyId, operation) {
 export function clearCompanyContextOnConnect(client, callback) {
   client.query(`
     SELECT set_config('app.current_company_id', '', false),
+           set_config('app.session_token_hash', '', false),
+           set_config('app.company_verification_hash', '', false),
            set_config('app.employee_registration_user_id', '', false),
            set_config('app.employee_registration_employee_id', '', false),
            set_config('app.employee_registration_actor_membership_id', '', false)

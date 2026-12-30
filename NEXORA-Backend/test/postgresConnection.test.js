@@ -83,6 +83,16 @@ test('test-mode pool configuration selects only the test URL and rejects product
   );
 });
 
+test('production application pool prefers the dedicated company runtime URL', () => {
+  const config = databaseConnectionConfig({
+    NODE_ENV: 'production',
+    DATABASE_URL: 'postgresql://owner@prod.example/neondb?sslmode=verify-full',
+    COMPANY_DATABASE_URL: 'postgresql://nexora_company_app@app.example/neondb?sslmode=verify-full'
+  });
+  assert.equal(config.host, 'app.example');
+  assert.equal(config.user, 'nexora_company_app');
+});
+
 test('application pool configuration bounds Neon connections and preserves verified SSL', () => {
   const options = databasePoolOptions({
     NODE_ENV: 'test',
@@ -118,6 +128,7 @@ test('application pool clears stale tenant and employee-registration context bef
   });
 
   assert.match(initializedQuery, /set_config\('app\.current_company_id', '', false\)/);
+  assert.match(initializedQuery, /set_config\('app\.session_token_hash', '', false\)/);
   assert.match(initializedQuery, /set_config\('app\.employee_registration_user_id', '', false\)/);
   assert.match(initializedQuery, /set_config\('app\.employee_registration_employee_id', '', false\)/);
   assert.match(initializedQuery, /set_config\('app\.employee_registration_actor_membership_id', '', false\)/);

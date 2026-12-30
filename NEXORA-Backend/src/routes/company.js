@@ -9,12 +9,13 @@ import { sendUserInvitationEmail } from '../services/email.js';
 import { isStrongPassword, validateCompanyPassword } from '../services/passwordPolicy.js';
 import { companyAccessFailure, touchCompanySession } from '../services/companyAccess.js';
 import { createCompanyEmployeeInTransaction } from '../services/employeeRegistration.js';
-import { withCompanyTransaction } from '../database/transaction.js';
+import { withCompanyTransaction, withCompanyReadOnlyTransaction } from '../database/transaction.js';
 import { logCompanyAudit } from '../middleware/companyAuth.js';
 import { parseErpItemMasterInput, serializeErpItemMaster } from '../services/erpItemMaster.js';
 import { createCompanyRole, normalizeRoleCode, seedCompanyStarterRoles } from '../services/companyRoleTemplates.js';
 import { replaceCompanyRolePermissions } from '../services/companyRolePermissions.js';
 import { createCompanyBackupsRouter } from './companyBackups.js';
+import { sanitizePartyData, synchronizePartyDataStatus } from '../services/partyData.js';
 
 const router=Router();
 const companyCookie=()=>process.env.COMPANY_SESSION_COOKIE||'nexora_company_sid';
@@ -40,40 +41,83 @@ function clearCompanySessionCookie(res){
 async function currentMembership(req,res,next){
  const raw=req.cookies?.[companyCookie()];
  if(!raw)return res.status(401).json({error:'Company authentication required.'});
- const result=await query(`
-  SELECT s.id session_id,s.company_id,s.membership_id,m.user_id,m.status membership_status,
+ const client=await pool.connect();
+ let row;
+ try{
+  await client.query('BEGIN');
+  await client.query("SELECT set_config('app.session_token_hash',$1::text,false)",[tokenHash(raw)]);
+  const session=await client.query(`
+   SELECT id session_id,company_id,membership_id
+   FROM public.user_sessions
+   WHERE token_hash=$1 AND revoked_at IS NULL AND expires_at>NOW()
+  `,[tokenHash(raw)]);
+  if(!session.rowCount){
+   await client.query('ROLLBACK');
+   clearCompanySessionCookie(res);
+   return res.status(401).json({error:'Session is invalid or expired.'});
+  }
+  await client.query("SELECT set_config('app.current_company_id',$1::text,true)",[session.rows[0].company_id]);
+  const result=await client.query(`
+   SELECT s.id session_id,s.company_id,s.membership_id,m.user_id,m.status membership_status,
           u.status account_status,
           c.status company_status,c.subscription_status,c.subscription_start_date,c.subscription_expiry_date,
           c.company_code,c.company_name,c.metadata,u.full_name,u.username,u.email
-  FROM public.user_sessions s
-  JOIN public.company_memberships m ON m.id=s.membership_id AND m.company_id=s.company_id
-  JOIN public.users u ON u.id=m.user_id
-  JOIN public.companies c ON c.id=s.company_id
-  WHERE s.token_hash=$1 AND s.revoked_at IS NULL AND s.expires_at>NOW()
- `,[tokenHash(raw)]);
- if(!result.rowCount){
-  clearCompanySessionCookie(res);
-  return res.status(401).json({error:'Session is invalid or expired.'});
+   FROM public.user_sessions s
+   JOIN public.company_memberships m ON m.id=s.membership_id AND m.company_id=s.company_id
+   JOIN public.users u ON u.id=m.user_id
+   JOIN public.companies c ON c.id=s.company_id
+   WHERE s.id=$1 AND s.token_hash=$2 AND s.revoked_at IS NULL AND s.expires_at>NOW()
+  `,[session.rows[0].session_id,tokenHash(raw)]);
+  if(!result.rowCount){
+   await client.query('ROLLBACK');
+   clearCompanySessionCookie(res);
+   return res.status(401).json({error:'Session is invalid or expired.'});
+  }
+  row=result.rows[0];
+ }catch(error){
+  try{await client.query('ROLLBACK');}catch{}
+  client.release(error);
+  throw error;
  }
- const row=result.rows[0];
  const accessFailure=companyAccessFailure({
   status:row.company_status,
   subscription_status:row.subscription_status,
   subscription_start_date:row.subscription_start_date,
   subscription_expiry_date:row.subscription_expiry_date
  });
- if(accessFailure)return res.status(403).json(accessFailure);
+ if(accessFailure){
+  await client.query('ROLLBACK');
+  client.release();
+  return res.status(403).json(accessFailure);
+ }
  if(row.account_status!=='ACTIVE'){
-  await query(`UPDATE public.user_sessions SET revoked_at=NOW() WHERE id=$1 AND revoked_at IS NULL`,[row.session_id]);
+  await client.query(`UPDATE public.user_sessions SET revoked_at=NOW() WHERE id=$1 AND revoked_at IS NULL`,[row.session_id]);
+  await client.query('COMMIT');
+  client.release();
   clearCompanySessionCookie(res);
   return res.status(401).json({error:'Account is inactive.'});
  }
  if(row.membership_status!=='ACTIVE'){
-  await query(`UPDATE public.user_sessions SET revoked_at=NOW() WHERE id=$1 AND revoked_at IS NULL`,[row.session_id]);
+  await client.query(`UPDATE public.user_sessions SET revoked_at=NOW() WHERE id=$1 AND revoked_at IS NULL`,[row.session_id]);
+  await client.query('COMMIT');
+  client.release();
   clearCompanySessionCookie(res);
   return res.status(403).json({error:'Company membership is inactive.',code:'COMPANY_MEMBERSHIP_INACTIVE'});
  }
- await touchCompanySession(row.session_id);
+ try{
+  await client.query(`
+   UPDATE public.user_sessions
+   SET last_activity_at=NOW()
+   WHERE id=$1 AND revoked_at IS NULL
+     AND (last_activity_at IS NULL OR last_activity_at < NOW()-INTERVAL '5 minutes')
+  `,[row.session_id]);
+  await client.query('COMMIT');
+ }catch(error){
+  try{await client.query('ROLLBACK');}catch{}
+  client.release(error);
+  throw error;
+ }
+ client.release();
  req.companyAuth=row;
  next();
 }
@@ -142,64 +186,94 @@ router.post('/auth/login',async(req,res)=>{
  const cvcHash=suppliedCode && /^NXR-/i.test(suppliedCode)
  ? verificationCodeHash(suppliedCode)
  : null;
- const company=await query(`
- SELECT id,company_code,company_name,status,subscription_status,subscription_start_date,subscription_expiry_date,metadata FROM public.companies
- WHERE ($1::text IS NOT NULL AND id::text=$1)
-    OR ($2::text IS NOT NULL AND LOWER(company_code)=LOWER($2))
-    OR ($3::text IS NOT NULL AND verification_code_hash=$3)
- LIMIT 1
- `,[parsed.data.companyId||null,cvcHash?null:suppliedCode||null,cvcHash]);
- if(!company.rowCount)return res.status(401).json({error:'Invalid credentials.'});
- const companyRow=company.rows[0];
- const accessFailure=companyAccessFailure(companyRow);
- if(accessFailure)return res.status(403).json(accessFailure);
- const user=await query(`
-  SELECT u.* FROM public.users u
-  JOIN public.company_memberships m ON m.user_id=u.id
-  WHERE m.company_id=$1 AND LOWER(u.username)=LOWER($2)
-  LIMIT 1
- `,[companyRow.id,parsed.data.identifier]);
- if(!user.rowCount)return res.status(401).json({error:'Invalid credentials.'});
- const account=user.rows[0];
- if(account.status!=='ACTIVE') return res.status(401).json({error:'Invalid credentials.'});
- const membership=await query(`SELECT id,status FROM public.company_memberships WHERE company_id=$1 AND user_id=$2 LIMIT 1`,[companyRow.id,account.id]);
- if(!membership.rowCount||membership.rows[0].status!=='ACTIVE')return res.status(403).json({error:'Membership is inactive.'});
- const policy=await query(`SELECT max_failed_login_attempts,lockout_duration_minutes,session_timeout_minutes FROM public.company_security_policies WHERE company_id=$1 LIMIT 1`,[companyRow.id]);
- const security=policy.rows[0]||{max_failed_login_attempts:5,lockout_duration_minutes:15,session_timeout_minutes:480};
- const lock=await query(`SELECT failed_login_attempts,locked_until FROM public.company_memberships WHERE id=$1`,[membership.rows[0].id]);
- if(lock.rows[0].locked_until && new Date(lock.rows[0].locked_until)>new Date())
-  return res.status(423).json({error:'Account is locked.'});
- if(!await bcrypt.compare(parsed.data.password,account.password_hash)){
-  await query(`
-   UPDATE public.company_memberships
-   SET failed_login_attempts=failed_login_attempts+1,
-       locked_until=CASE WHEN failed_login_attempts+1>=${'$1'} THEN NOW()+($2::int * interval '1 minute') ELSE locked_until END
-   WHERE id=$3
-  `,[security.max_failed_login_attempts,security.lockout_duration_minutes,membership.rows[0].id]);
-  return res.status(401).json({error:'Invalid credentials.'});
+ const client=await pool.connect();
+ try{
+  await client.query('BEGIN');
+  await client.query("SELECT set_config('app.company_verification_hash',$1::text,false)",[cvcHash||'']);
+  const company=await client.query(`
+   SELECT id,company_code,company_name,status,subscription_status,subscription_start_date,subscription_expiry_date,metadata FROM public.companies
+   WHERE ($1::text IS NOT NULL AND id::text=$1)
+      OR ($2::text IS NOT NULL AND LOWER(company_code)=LOWER($2))
+      OR ($3::text IS NOT NULL AND verification_code_hash=$3)
+   LIMIT 1
+  `,[parsed.data.companyId||null,cvcHash?null:suppliedCode||null,cvcHash]);
+  if(!company.rowCount){
+   await client.query('ROLLBACK');
+   return res.status(401).json({error:'Invalid credentials.'});
+  }
+  const companyRow=company.rows[0];
+  const accessFailure=companyAccessFailure(companyRow);
+  if(accessFailure){
+   await client.query('ROLLBACK');
+   return res.status(403).json(accessFailure);
+  }
+  await client.query("SELECT set_config('app.current_company_id',$1::text,true)",[companyRow.id]);
+  const user=await client.query(`
+   SELECT u.* FROM public.users u
+   JOIN public.company_memberships m ON m.user_id=u.id
+   WHERE m.company_id=$1 AND LOWER(u.username)=LOWER($2)
+   LIMIT 1
+  `,[companyRow.id,parsed.data.identifier]);
+  if(!user.rowCount){
+   await client.query('ROLLBACK');
+   return res.status(401).json({error:'Invalid credentials.'});
+  }
+  const account=user.rows[0];
+  if(account.status!=='ACTIVE'){
+   await client.query('ROLLBACK');
+   return res.status(401).json({error:'Invalid credentials.'});
+  }
+  const membership=await client.query(`SELECT id,status FROM public.company_memberships WHERE company_id=$1 AND user_id=$2 LIMIT 1`,[companyRow.id,account.id]);
+  if(!membership.rowCount||membership.rows[0].status!=='ACTIVE'){
+   await client.query('ROLLBACK');
+   return res.status(403).json({error:'Membership is inactive.'});
+  }
+  const policy=await client.query(`SELECT max_failed_login_attempts,lockout_duration_minutes,session_timeout_minutes FROM public.company_security_policies WHERE company_id=$1 LIMIT 1`,[companyRow.id]);
+  const security=policy.rows[0]||{max_failed_login_attempts:5,lockout_duration_minutes:15,session_timeout_minutes:480};
+  const lock=await client.query(`SELECT failed_login_attempts,locked_until FROM public.company_memberships WHERE id=$1`,[membership.rows[0].id]);
+  if(lock.rows[0].locked_until && new Date(lock.rows[0].locked_until)>new Date()){
+   await client.query('ROLLBACK');
+   return res.status(423).json({error:'Account is locked.'});
+  }
+  if(!await bcrypt.compare(parsed.data.password,account.password_hash)){
+   await client.query(`
+    UPDATE public.company_memberships
+    SET failed_login_attempts=failed_login_attempts+1,
+        locked_until=CASE WHEN failed_login_attempts+1>=${'$1'} THEN NOW()+($2::int * interval '1 minute') ELSE locked_until END
+    WHERE id=$3
+   `,[security.max_failed_login_attempts,security.lockout_duration_minutes,membership.rows[0].id]);
+   await client.query('COMMIT');
+   return res.status(401).json({error:'Invalid credentials.'});
+  }
+  await client.query(`UPDATE public.company_memberships SET failed_login_attempts=0,locked_until=NULL WHERE id=$1`,[membership.rows[0].id]);
+  const raw=crypto.randomBytes(32).toString('hex');
+  await client.query(`
+   INSERT INTO public.user_sessions(company_id,membership_id,token_hash,ip_address,user_agent,expires_at)
+   VALUES($1,$2,$3,$4,$5,NOW()+($6::int * interval '1 minute'))
+  `,[companyRow.id,membership.rows[0].id,tokenHash(raw),req.ip||null,req.get('user-agent')||null,security.session_timeout_minutes]);
+  const permissions=await client.query(`
+   SELECT DISTINCT p.permission_key
+   FROM public.membership_roles mr
+   JOIN public.role_permissions rp ON rp.company_id=mr.company_id AND rp.role_id=mr.role_id
+   JOIN public.permissions p ON p.id=rp.permission_id
+   WHERE mr.company_id=$1 AND mr.membership_id=$2
+  `,[companyRow.id,membership.rows[0].id]);
+  await client.query('COMMIT');
+  res.cookie(companyCookie(),raw,{...sessionCookieOptions(),maxAge:Number(security.session_timeout_minutes)*60*1000});
+  const flatPermissions=permissions.rows.map(r=>r.permission_key);
+  const sessionData={
+   user:{id:account.id,fullName:account.full_name,username:account.username,email:account.email,accountType:'COMPANY_USER'},
+   business:{id:companyRow.id,companyCode:companyRow.company_code,name:companyRow.company_name,branch:companyRow.metadata?.branch||null},
+   permissions:{},
+   flatPermissions
+  };
+  res.json({data:sessionData,companyId:companyRow.id,membershipId:membership.rows[0].id});
+ }catch(error){
+  try{await client.query('ROLLBACK');}catch{}
+  throw error;
+ }finally{
+  client.release();
  }
- await query(`UPDATE public.company_memberships SET failed_login_attempts=0,locked_until=NULL WHERE id=$1`,[membership.rows[0].id]);
- const raw=crypto.randomBytes(32).toString('hex');
- await query(`
-  INSERT INTO public.user_sessions(company_id,membership_id,token_hash,ip_address,user_agent,expires_at)
-  VALUES($1,$2,$3,$4,$5,NOW()+($6::int * interval '1 minute'))
- `,[companyRow.id,membership.rows[0].id,tokenHash(raw),req.ip||null,req.get('user-agent')||null,security.session_timeout_minutes]);
- res.cookie(companyCookie(),raw,{...sessionCookieOptions(),maxAge:Number(security.session_timeout_minutes)*60*1000});
- const permissions=await query(`
-  SELECT DISTINCT p.permission_key
-  FROM public.membership_roles mr
-  JOIN public.role_permissions rp ON rp.company_id=mr.company_id AND rp.role_id=mr.role_id
-  JOIN public.permissions p ON p.id=rp.permission_id
-  WHERE mr.company_id=$1 AND mr.membership_id=$2
- `,[companyRow.id,membership.rows[0].id]);
- const flatPermissions=permissions.rows.map(r=>r.permission_key);
- const sessionData={
-  user:{id:account.id,fullName:account.full_name,username:account.username,email:account.email,accountType:'COMPANY_USER'},
-  business:{id:companyRow.id,companyCode:companyRow.company_code,name:companyRow.company_name,branch:companyRow.metadata?.branch||null},
-  permissions:{},
-  flatPermissions
- };
- res.json({data:sessionData,companyId:companyRow.id,membershipId:membership.rows[0].id});
 });
 
 router.post(['/forgot-password','/auth/forgot-password'],async(req,res)=>{
@@ -386,7 +460,13 @@ router.get('/auth/me',async(req,res)=>{
 
 router.post('/auth/logout',async(req,res)=>{
  await query(`UPDATE public.user_sessions SET revoked_at=NOW() WHERE id=$1`,[req.companyAuth.session_id]);
- res.clearCookie(companyCookie());res.json({success:true});
+ res.clearCookie(companyCookie(),{
+  httpOnly:true,
+  secure:process.env.NODE_ENV==='production'||process.env.SESSION_COOKIE_SECURE==='true',
+  sameSite:(process.env.SESSION_COOKIE_SAMESITE||'lax').toLowerCase(),
+  path:'/'
+ });
+ res.json({success:true});
 });
 
 router.get('/dashboard',async(req,res)=>{
@@ -649,19 +729,21 @@ for(const [path,kind] of Object.entries(operationalKindMap)){
    where.push(`${column}::text ILIKE $${values.length}::text`);
   }
   const whereSql=where.join(' AND ');
-  const count=await query(`SELECT COUNT(*)::int AS total FROM public.erp_items i WHERE ${whereSql}`,values);
-  const sortColumn=erpItemSortColumns[filters.sort];
-  const offset=(filters.page-1)*filters.pageSize;
-  const rows=await query(`
+ const sortColumn=erpItemSortColumns[filters.sort];
+ const offset=(filters.page-1)*filters.pageSize;
+ const result=await withCompanyReadOnlyTransaction(req.companyAuth.company_id,async client=>{
+  const count=await client.query(`SELECT COUNT(*)::int AS total FROM public.erp_items i WHERE ${whereSql}`,values);
+  const rows=await client.query(`
    SELECT i.* FROM public.erp_items i
    WHERE ${whereSql}
    ORDER BY ${sortColumn} ${filters.order.toUpperCase()} NULLS LAST,i.id
    LIMIT $${values.length+1}::int OFFSET $${values.length+2}::bigint
   `,[...values,filters.pageSize,offset]);
-  const total=count.rows[0].total;
+  return {total:count.rows[0].total,rows:rows.rows};
+ });
   res.json({
-   items:rows.rows.map(serializeErpItemMaster),
-   pagination:{page:filters.page,pageSize:filters.pageSize,total,totalPages:Math.ceil(total/filters.pageSize)}
+  items:result.rows.map(serializeErpItemMaster),
+  pagination:{page:filters.page,pageSize:filters.pageSize,total:result.total,totalPages:Math.ceil(result.total/filters.pageSize)}
   });
  });
  router.get(`/${path==='item'?'items':`${path}s`}/:id`,permission('modules.read'),async(req,res)=>{
@@ -674,6 +756,7 @@ for(const [path,kind] of Object.entries(operationalKindMap)){
  });
  router.post(`/${path==='item'?'items':`${path}s`}`,permission('modules.update'),(req,res)=>writeErpItemMaster(req,res,kind));
  router.patch(`/${path==='item'?'items':`${path}s`}/:id`,permission('modules.update'),(req,res)=>writeErpItemMaster(req,res,kind,req.params.id));
+ router.put(`/${path==='item'?'items':`${path}s`}/:id`,permission('modules.update'),(req,res)=>writeErpItemMaster(req,res,kind,req.params.id));
  router.patch(`/${path==='item'?'items':`${path}s`}/:id/status`,permission('modules.update'),(req,res)=>
   changeErpItemMasterStatus(req,res,kind,req.params.id,req.body?.status));
  router.delete(`/${path==='item'?'items':`${path}s`}/:id`,permission('modules.update'),(req,res)=>
@@ -821,7 +904,10 @@ router.get('/employees',permission('users.read'),async(req,res)=>{
   `,[req.companyAuth.company_id,status,search,pageSize,offset])
  ]);
  res.json({
-  items:rows.rows.map(row=>({...row.data,id:row.id,code:row.code,name:row.name,status:row.status,login:{membershipId:row.membership_id||null,userId:row.user_id||null,status:row.membership_status||null}})),
+  items:rows.rows.map(row=>{
+   const data=synchronizePartyDataStatus(sanitizePartyData(row.data),row.status);
+   return {...data,id:row.id,code:row.code,name:row.name,status:row.status,login:{membershipId:row.membership_id||null,userId:row.user_id||null,status:row.membership_status||null}};
+  }),
   pagination:{page,pageSize,total:count.rows[0].total,totalPages:Math.ceil(count.rows[0].total/pageSize)}
  });
 });
@@ -847,6 +933,11 @@ router.post('/employees',permission('users.create'),async(req,res)=>{
  const p=s.safeParse(req.body);
  if(!p.success)return res.status(400).json({error:p.error.issues});
  const data=p.data;
+ if(data.status){
+  if(!['ACTIVE','INACTIVE'].includes(data.status)){
+   return res.status(400).json({error:'Invalid employee status. Allowed values are ACTIVE and INACTIVE.',code:'INVALID_EMPLOYEE_STATUS'});
+  }
+ }
  if(data.createLogin){
   if(!data.username||!data.email)return res.status(400).json({error:'Username and email are required when login access is enabled.'});
   if(!data.roleIds?.length)return res.status(400).json({error:'Select at least one active company role for login access.'});
@@ -864,6 +955,7 @@ router.post('/employees',permission('users.create'),async(req,res)=>{
  }catch(error){
   if(error?.apiCode)return res.status(error.status).json({error:error.message,code:error.apiCode});
   if(error?.code==='23505')return res.status(409).json({error:'An employee code or account relationship already exists in this company.',code:'EMPLOYEE_OR_ACCOUNT_CONFLICT'});
+  if(error?.code==='23514')return res.status(400).json({error:'Invalid employee status or party field value. Allowed employee statuses are ACTIVE and INACTIVE.',code:'CHECK_CONSTRAINT_VIOLATION'});
   if(error?.code==='23503'&&error.constraint==='memberships_employee_company_fk'){
    return res.status(503).json({
     error:'Employee login creation is temporarily unavailable because the employee database relationship needs an update. No changes were saved.',

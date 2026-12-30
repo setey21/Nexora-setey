@@ -71,14 +71,13 @@ function httpRequestError(path, response, payload) {
 }
 
 async function fetchApi(path, method, body) {
-  if (!API_BASE_URL) {
-    throw new Error('The production API URL is not configured. Set VITE_API_URL in the deployment environment.');
-  }
+  const url = API_BASE_URL ? `${API_BASE_URL}${path}` : path;
   try {
-    return await fetch(`${API_BASE_URL}${path}`, {
+    return await fetch(url, {
       method,
       headers: requestHeaders(method, body),
       credentials: 'include',
+      cache: 'no-store',
       body: body === undefined ? undefined : JSON.stringify(body)
     });
   } catch (error) {
@@ -88,6 +87,11 @@ async function fetchApi(path, method, body) {
 
 async function request(path, { method = 'GET', body, raw = false } = {}) {
   const response = await fetchApi(path, method, body);
+  if (response.status === 304) {
+    throw httpRequestError(path, response, {
+      error: 'Not Modified. Refresh the request without cached conditional headers.'
+    });
+  }
   const payload = await response.json().catch(() => null);
   if (!response.ok) {
     throw httpRequestError(path, response, payload);
@@ -668,6 +672,14 @@ export async function getCompanyStores(status) {
   const suffix = status ? `?status=${encodeURIComponent(status)}` : '';
   return request(`/api/v1/company/stores${suffix}`);
 }
+export async function getCompanyStockBalances(filters = {}) {
+  const params = new URLSearchParams();
+  Object.entries(filters).forEach(([key, value]) => {
+    if (value !== undefined && value !== null && value !== '') params.set(key, String(value));
+  });
+  const suffix = params.toString() ? `?${params}` : '';
+  return request(`/api/v1/company/stock-balances${suffix}`, { raw: true });
+}
 
 export async function createCompanyStore(store) {
   return request('/api/v1/company/stores', {
@@ -801,10 +813,14 @@ export async function deactivateCompanyErpMaster(moduleKey, id) {
 }
 
 function serializeCompanyParty(row) {
-  const data = row?.data && typeof row.data === 'object' && !Array.isArray(row.data)
+  const rawData = row?.data && typeof row.data === 'object' && !Array.isArray(row.data)
     ? row.data
     : {};
-  const status = String(row?.status || 'ACTIVE').toUpperCase();
+  const data = { ...rawData };
+  ['password','passwordHash','password_hash','accountPassword','initialPassword','confirmPassword'].forEach(key => delete data[key]);
+  const rawStatus = String(row?.status || data.status || 'ACTIVE').trim().toUpperCase();
+  const status = ['INACTIVE','IN','I'].includes(rawStatus) ? 'INACTIVE' : 'ACTIVE';
+  data.status = status;
   return {
     ...data,
     id: row?.id,
@@ -850,15 +866,20 @@ export async function getAllCompanyParties(filters = {}) {
 }
 
 function companyPartyPayload(record) {
-  const status = String(record.state || record.status || 'Active').toUpperCase();
+  const rawStatus = String(record.state || record.status || 'ACTIVE').trim().toUpperCase();
+  const status = ['INACTIVE','IN','I'].includes(rawStatus) ? 'INACTIVE' : 'ACTIVE';
   const {
     id, companyId, partyType, state, status: _status, loginAccountLinked, reference, date,
     accountUsername, accountStatus, accountRoleIds, username, role,
     password, accountPassword, initialPassword, confirmPassword,
     ...data
   } = record;
+  ['password','passwordHash','password_hash','accountPassword','initialPassword','confirmPassword'].forEach(key => delete data[key]);
+  data.status = status;
   return {
-    partyType: 'EMPLOYEE',
+    partyType: ['EMPLOYEE', 'CUSTOMER', 'SUPPLIER'].includes(String(partyType || '').toUpperCase())
+      ? String(partyType).toUpperCase()
+      : 'EMPLOYEE',
     code: record.code,
     name: record.name || record.fullName,
     data,
@@ -885,15 +906,168 @@ export async function updateCompanyParty(id, record) {
 }
 
 export async function setCompanyPartyStatus(id, status) {
+  const rawStatus = String(status || 'ACTIVE').trim().toUpperCase();
+  const normalizedStatus = ['INACTIVE','IN','I'].includes(rawStatus) ? 'INACTIVE' : 'ACTIVE';
   const result = await request(`/api/v1/company/parties/${encodeURIComponent(id)}`, {
     method: 'PATCH',
-    body: { status: String(status).toUpperCase() },
+    body: { status: normalizedStatus, data: { status: normalizedStatus } },
     raw: true
   });
   return {
     ...serializeCompanyParty(result?.data),
     loginAccountLinked: result?.loginAccountLinked === true
   };
+}
+
+function erpCollection(result) {
+  return {
+    items: result?.data || result?.items || [],
+    pagination: result?.pagination || null
+  };
+}
+
+async function erpGet(path, filters = {}) {
+  const params = new URLSearchParams();
+  Object.entries(filters).forEach(([key, value]) => {
+    if (value !== undefined && value !== null && value !== '') params.set(key, String(value));
+  });
+  const suffix = params.toString() ? `?${params}` : '';
+  return erpCollection(await request(`${path}${suffix}`, { raw: true }));
+}
+
+export function getCompanySales(filters = {}) {
+  return erpGet('/api/v1/company/sales', filters);
+}
+export function getCompanySale(id) {
+  return request(`/api/v1/company/sales/${encodeURIComponent(id)}`, { raw: true });
+}
+export function createCompanySale(payload) {
+  return request('/api/v1/company/sales', { method: 'POST', body: payload, raw: true });
+}
+export function confirmCompanySale(id, storeId) {
+  return request(`/api/v1/company/sales/${encodeURIComponent(id)}/confirm`, {
+    method: 'POST',
+    body: storeId ? { storeId } : {},
+    raw: true
+  });
+}
+export function cancelCompanySale(id, storeId) {
+  return request(`/api/v1/company/sales/${encodeURIComponent(id)}/cancel`, {
+    method: 'POST',
+    body: storeId ? { storeId } : {},
+    raw: true
+  });
+}
+export function returnCompanySale(id, payload) {
+  return request(`/api/v1/company/sales/${encodeURIComponent(id)}/return`, {
+    method: 'POST',
+    body: payload,
+    raw: true
+  });
+}
+
+export function getCompanyPurchaseOrders(filters = {}) {
+  return erpGet('/api/v1/company/purchase-orders', filters);
+}
+export function getCompanyPurchaseOrder(id) {
+  return request(`/api/v1/company/purchase-orders/${encodeURIComponent(id)}`, { raw: true });
+}
+export function createCompanyPurchaseOrder(payload) {
+  return request('/api/v1/company/purchase-orders', { method: 'POST', body: payload, raw: true });
+}
+export function approveCompanyPurchaseOrder(id) {
+  return request(`/api/v1/company/purchase-orders/${encodeURIComponent(id)}/approve`, { method: 'POST', body: {}, raw: true });
+}
+export function getCompanyGoodsReceipts() {
+  return erpGet('/api/v1/company/goods-receipts');
+}
+export function createCompanyGoodsReceipt(payload) {
+  return request('/api/v1/company/goods-receipts', { method: 'POST', body: payload, raw: true });
+}
+export function confirmCompanyGoodsReceipt(id) {
+  return request(`/api/v1/company/goods-receipts/${encodeURIComponent(id)}/confirm`, { method: 'POST', body: {}, raw: true });
+}
+
+export function getCompanyStoreRequests(filters = {}) {
+  return erpGet('/api/v1/company/store-requests', filters);
+}
+export function getCompanyStoreRequest(id) {
+  return request(`/api/v1/company/store-requests/${encodeURIComponent(id)}`, { raw: true });
+}
+export function createCompanyStoreRequest(payload) {
+  return request('/api/v1/company/store-requests', { method: 'POST', body: payload, raw: true });
+}
+export function approveCompanyStoreRequest(id, lines = []) {
+  return request(`/api/v1/company/store-requests/${encodeURIComponent(id)}/approve`, { method: 'POST', body: { lines }, raw: true });
+}
+export function rejectCompanyStoreRequest(id) {
+  return request(`/api/v1/company/store-requests/${encodeURIComponent(id)}/reject`, { method: 'POST', body: {}, raw: true });
+}
+
+export function getCompanyStockIssues() {
+  return erpGet('/api/v1/company/stock-issues');
+}
+export function createCompanyStockIssue(payload) {
+  return request('/api/v1/company/stock-issues', { method: 'POST', body: payload, raw: true });
+}
+export function confirmCompanyStockIssue(id) {
+  return request(`/api/v1/company/stock-issues/${encodeURIComponent(id)}/confirm`, { method: 'POST', body: {}, raw: true });
+}
+export function cancelCompanyStockIssue(id) {
+  return request(`/api/v1/company/stock-issues/${encodeURIComponent(id)}/cancel`, { method: 'POST', body: {}, raw: true });
+}
+
+export function getCompanyStockTransfers() {
+  return erpGet('/api/v1/company/stock-transfers');
+}
+export function createCompanyStockTransfer(payload) {
+  return request('/api/v1/company/stock-transfers', { method: 'POST', body: payload, raw: true });
+}
+export function dispatchCompanyStockTransfer(id) {
+  return request(`/api/v1/company/stock-transfers/${encodeURIComponent(id)}/dispatch`, { method: 'POST', body: {}, raw: true });
+}
+export function receiveCompanyStockTransfer(id) {
+  return request(`/api/v1/company/stock-transfers/${encodeURIComponent(id)}/receive`, { method: 'POST', body: {}, raw: true });
+}
+
+export function getCompanyStockReturns() {
+  return erpGet('/api/v1/company/stock-returns');
+}
+export function createCompanyStockReturn(payload) {
+  return request('/api/v1/company/stock-returns', { method: 'POST', body: payload, raw: true });
+}
+export function confirmCompanyStockReturn(id) {
+  return request(`/api/v1/company/stock-returns/${encodeURIComponent(id)}/confirm`, { method: 'POST', body: {}, raw: true });
+}
+
+export function getCompanyStockAdjustments() {
+  return erpGet('/api/v1/company/stock-adjustments');
+}
+export function createCompanyStockAdjustment(payload) {
+  return request('/api/v1/company/stock-adjustments', { method: 'POST', body: payload, raw: true });
+}
+export function approveCompanyStockAdjustment(id) {
+  return request(`/api/v1/company/stock-adjustments/${encodeURIComponent(id)}/approve`, { method: 'POST', body: {}, raw: true });
+}
+
+export function getCompanyStockCounts() {
+  return erpGet('/api/v1/company/stock-counts');
+}
+export function createCompanyStockCount(payload) {
+  return request('/api/v1/company/stock-counts', { method: 'POST', body: payload, raw: true });
+}
+export function approveCompanyStockCount(id) {
+  return request(`/api/v1/company/stock-counts/${encodeURIComponent(id)}/approve`, { method: 'POST', body: {}, raw: true });
+}
+
+export function getCompanyItemConsumptions() {
+  return erpGet('/api/v1/company/item-consumptions');
+}
+export function createCompanyItemConsumption(payload) {
+  return request('/api/v1/company/item-consumptions', { method: 'POST', body: payload, raw: true });
+}
+export function confirmCompanyItemConsumption(id) {
+  return request(`/api/v1/company/item-consumptions/${encodeURIComponent(id)}/confirm`, { method: 'POST', body: {}, raw: true });
 }
 
 export async function getCompanyBackups() {

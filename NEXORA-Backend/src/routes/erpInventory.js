@@ -1,9 +1,17 @@
 import { Router } from 'express';
 import { query } from '../config/db.js';
 import { requireCompanyAuth } from '../middleware/companyAuth.js';
+import { hasCompanyPermission } from './company.js';
+import { withCompanyReadOnlyTransaction } from '../database/transaction.js';
 
 const router = Router();
 router.use(requireCompanyAuth);
+router.use(async (req, res, next) => {
+  if (!await hasCompanyPermission(req, 'modules.read')) {
+    return res.status(403).json({ error: 'Permission denied.', code: 'PERMISSION_DENIED' });
+  }
+  next();
+});
 
 router.get('/stock-balances', async (req, res) => {
   const companyId = req.companyAuth.company_id;
@@ -21,33 +29,33 @@ router.get('/stock-balances', async (req, res) => {
       AND ($3::uuid IS NULL OR sb.item_id = $3::uuid)
       AND ($4::text IS NULL OR i.name ILIKE $4 OR COALESCE(i.code, '') ILIKE $4)
   `;
-
-  const [countRes, rowsRes] = await Promise.all([
-    query(`
-      SELECT COUNT(*)::int AS total
-      FROM public.erp_stock_balances sb
-      JOIN public.erp_items i ON i.company_id = sb.company_id AND i.id = sb.item_id
-      ${where}
-    `, params),
-    query(`
-      SELECT sb.id, sb.store_id, s.name AS store_name, sb.item_id, i.code AS item_code,
-             i.name AS item_name, i.unit_name, sb.quantity, sb.unit_cost,
-             (sb.quantity * sb.unit_cost)::numeric(18,4) AS stock_value,
-             sb.updated_at
-      FROM public.erp_stock_balances sb
-      JOIN public.erp_items i ON i.company_id = sb.company_id AND i.id = sb.item_id
-      JOIN public.erp_stores s ON s.company_id = sb.company_id AND s.id = sb.store_id
-      ${where}
-      ORDER BY i.name ASC, s.name ASC
-      LIMIT $5 OFFSET $6
-    `, [...params, pageSize, offset])
-  ]);
-
-  const total = countRes.rows[0].total;
+  const result = await withCompanyReadOnlyTransaction(companyId, async client => {
+    const [countRes, rowsRes] = await Promise.all([
+      client.query(`
+        SELECT COUNT(*)::int AS total
+        FROM public.erp_stock_balances sb
+        JOIN public.erp_items i ON i.company_id = sb.company_id AND i.id = sb.item_id
+        ${where}
+      `, params),
+      client.query(`
+        SELECT sb.id, sb.store_id, s.name AS store_name, sb.item_id, i.code AS item_code,
+               i.name AS item_name, i.unit_name, sb.quantity, sb.unit_cost,
+               (sb.quantity * sb.unit_cost)::numeric(18,4) AS stock_value,
+               sb.updated_at
+        FROM public.erp_stock_balances sb
+        JOIN public.erp_items i ON i.company_id = sb.company_id AND i.id = sb.item_id
+        JOIN public.erp_stores s ON s.company_id = sb.company_id AND s.id = sb.store_id
+        ${where}
+        ORDER BY i.name ASC, s.name ASC
+        LIMIT $5 OFFSET $6
+      `, [...params, pageSize, offset])
+    ]);
+    return { rows: rowsRes.rows, total: countRes.rows[0].total };
+  });
   res.json({
     success: true,
-    data: rowsRes.rows,
-    pagination: { page, pageSize, total, totalPages: Math.ceil(total / pageSize) }
+    data: result.rows,
+    pagination: { page, pageSize, total: result.total, totalPages: Math.ceil(result.total / pageSize) }
   });
 });
 

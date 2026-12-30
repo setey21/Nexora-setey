@@ -210,13 +210,14 @@ export default function SystemLibrary({ moduleKey }) {
     });
     return () => { active = false; };
   }, [isMasterModule, moduleKey, page, search, searchField, statusFilter, sortKey, sortDir, refreshVersion]);
+  const isPartyModule = moduleKey === 'employee' || moduleKey === 'supplier' || moduleKey === 'customer';
   useEffect(() => {
-    if (moduleKey !== 'employee') return undefined;
+    if (!isPartyModule) return undefined;
     let active = true;
     setEmployeeLoading(true);
     setEmployeeError('');
     getCompanyParties({
-      partyType: 'EMPLOYEE',
+      partyType: moduleKey.toUpperCase(),
       page,
       pageSize: 8,
       search,
@@ -350,8 +351,8 @@ export default function SystemLibrary({ moduleKey }) {
   };
 
   const records = useMemo(
-    () => isMasterModule ? masterRecords : moduleKey === 'employee' ? employeeRecords : data[definition.section] || [],
-    [data, definition.section, employeeRecords, isMasterModule, masterRecords, moduleKey]
+    () => isMasterModule ? masterRecords : isPartyModule ? employeeRecords : data[definition.section] || [],
+    [data, definition.section, employeeRecords, isMasterModule, isPartyModule, masterRecords]
   );
   const activeCategories = categories.filter(category =>
     String(category.state || 'Active').toLowerCase() !== 'inactive'
@@ -554,6 +555,35 @@ export default function SystemLibrary({ moduleKey }) {
     record.id = record.id || record.code || generateBusinessId(definition.prefix, definition.section);
     record.reference = record.reference || record.code;
     record.date = record.date || record.registrationDate || new Date().toISOString().slice(0, 10);
+    if (moduleKey === 'supplier' || moduleKey === 'customer') {
+      const partyType = moduleKey.toUpperCase();
+      const displayName = record.organizationName || record.fullName || record.name || [record.firstName, record.middleName, record.lastName].filter(Boolean).join(' ');
+      const payload = {
+        ...record,
+        partyType,
+        name: displayName,
+        status: record.state || record.status || 'Active'
+      };
+      setEmployeeSaving(true);
+      setMessage('');
+      try {
+        const saved = wasExisting
+          ? await updateCompanyParty(record.id, payload)
+          : await createCompanyParty(payload);
+        setSelectedRecord(saved);
+        setViewingRecord(null);
+        setEditing(null);
+        setMainTab('Window');
+        setPage(1);
+        setRefreshVersion(version => version + 1);
+        setMessage(`${definition.title} saved to Neon PostgreSQL successfully.`);
+      } catch (error) {
+        setMessage(error.requestId ? `${error.message} Reference: ${error.requestId}` : error.message);
+      } finally {
+        setEmployeeSaving(false);
+      }
+      return;
+    }
     if (isMasterModule) {
       const payload = {
         code: record.code,
@@ -816,7 +846,7 @@ export default function SystemLibrary({ moduleKey }) {
       }
       return;
     }
-    if (moduleKey === 'employee') {
+    if (isPartyModule) {
       const nextStatus = String(record.state || record.status).toLowerCase() === 'inactive' ? 'ACTIVE' : 'INACTIVE';
       const action = nextStatus === 'ACTIVE' ? 'activate' : 'deactivate';
       if (!window.confirm(`${action === 'activate' ? 'Activate' : 'Deactivate'} ${recordName}?`)) return;
@@ -1437,9 +1467,14 @@ export default function SystemLibrary({ moduleKey }) {
               {renderField('sellingPrice', 'Selling Price', 'number')}
               {renderField('priceType', 'Price Type', 'select', ['Before VAT', 'After VAT'])}
               {renderField('state', 'State', 'select', ['Active', 'Inactive'])}
-              <label className="item-registration-label">
+              <label className="item-registration-label" style={{ display: 'flex', flexDirection: 'row', alignItems: 'center', gap: '0.5rem', cursor: 'pointer', paddingTop: '1.35rem' }}>
+                <input
+                  name="trackInventory"
+                  type="checkbox"
+                  defaultChecked={editing?.trackInventory !== false}
+                  style={{ width: '18px', height: '18px', minHeight: '18px', padding: 0, margin: 0, flexShrink: 0, cursor: 'pointer', accentColor: '#84cc16' }}
+                />
                 <span>Track inventory</span>
-                <input name="trackInventory" type="checkbox" defaultChecked={editing?.trackInventory !== false} />
               </label>
               {renderField('description', 'Description', 'textarea')}
             </div>

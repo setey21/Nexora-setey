@@ -135,7 +135,11 @@ export function TradeElementSelector({
                 <small>{item.itemType || item.type || 'Item'}{item.code ? ` · ${item.code}` : ''}</small>
               </button>
             );
-          }) : <div className="trade-element-no-results">No matching trade elements.</div>}
+          }) : <div className="trade-element-no-results">
+            {items.length
+              ? 'No matching trade elements.'
+              : 'No active items or products for this company. Register one in Business Libraries.'}
+          </div>}
         </div>,
         document.body
       )}

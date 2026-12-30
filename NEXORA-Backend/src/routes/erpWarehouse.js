@@ -4,9 +4,17 @@ import { pool, query } from '../config/db.js';
 import { requireCompanyAuth, logCompanyAudit } from '../middleware/companyAuth.js';
 import { nextDocumentNumber } from '../services/documentSequence.js';
 import { applyStockMovement } from '../services/stockLedger.js';
+import { hasCompanyPermission } from './company.js';
 
 const router = Router();
 router.use(requireCompanyAuth);
+router.use(async (req, res, next) => {
+  const code = req.method === 'GET' ? 'modules.read' : 'modules.update';
+  if (!await hasCompanyPermission(req, code)) {
+    return res.status(403).json({ error: 'Permission denied.', code: 'PERMISSION_DENIED' });
+  }
+  next();
+});
 
 const uuidSchema = z.string().uuid();
 

@@ -1,228 +1,299 @@
-import { randomUUID } from 'node:crypto';
 import { Router } from 'express';
 import { z } from 'zod';
+import { pool, query } from '../config/db.js';
 import { requireCompanyAuth, logCompanyAudit } from '../middleware/companyAuth.js';
-import { hasCompanyPermission } from './company.js';
-import { journalBalanceError, summarizeFinancialPosition } from '../services/financialPosition.js';
-import { withCompanyReadOnlyTransaction, withCompanyTransaction } from '../database/transaction.js';
-import { ensureDefaultChartOfAccounts } from '../services/chartOfAccounts.js';
+import { nextDocumentNumber } from '../services/documentSequence.js';
+import { withCompanyReadOnlyTransaction } from '../database/transaction.js';
 
 const router = Router();
 router.use(requireCompanyAuth);
 
+const uuidSchema = z.string().uuid();
+
+export function validateBalancedJournalLines(lines) {
+  let totalDebit = 0;
+  let totalCredit = 0;
+  for (const line of lines) {
+    const debit = Number(line.debit || 0);
+    const credit = Number(line.credit || 0);
+    if (debit < 0 || credit < 0) return { valid: false, error: 'Debit and credit amounts must be non-negative.' };
+    if (debit > 0 && credit > 0) return { valid: false, error: 'A journal line cannot have both debit and credit.' };
+    totalDebit += debit;
+    totalCredit += credit;
+  }
+  totalDebit = Number(totalDebit.toFixed(4));
+  totalCredit = Number(totalCredit.toFixed(4));
+  if (totalDebit <= 0 || totalDebit !== totalCredit) {
+    return { valid: false, error: `Journal entry must balance. Debit (${totalDebit}) != Credit (${totalCredit}).` };
+  }
+  return { valid: true, totalDebit, totalCredit };
+}
+
+// =========================================================
+// CHART OF ACCOUNTS
+// =========================================================
+const accountSchema = z.object({
+  accountCode: z.string().trim().min(1).max(50),
+  accountName: z.string().trim().min(1).max(180),
+  accountType: z.enum(['ASSET', 'LIABILITY', 'EQUITY', 'REVENUE', 'EXPENSE']),
+  parentAccountId: z.string().uuid().nullable().optional(),
+  normalBalance: z.enum(['DEBIT', 'CREDIT']),
+  isControlAccount: z.boolean().optional(),
+  description: z.string().max(1000).nullable().optional()
+});
+
+router.get('/chart-of-accounts', async (req, res) => {
+  const companyId = req.companyAuth.company_id;
+  const result = await withCompanyReadOnlyTransaction(companyId, client => client.query(`
+    SELECT * FROM public.erp_chart_of_accounts
+    WHERE company_id = $1
+    ORDER BY account_code ASC
+  `, [companyId]));
+  res.json({ success: true, data: result.rows });
+});
+
+router.post('/chart-of-accounts', async (req, res) => {
+  const parsed = accountSchema.safeParse(req.body);
+  if (!parsed.success) return res.status(400).json({ error: parsed.error.issues });
+  const companyId = req.companyAuth.company_id;
+  try {
+    const r = await query(`
+      INSERT INTO public.erp_chart_of_accounts (
+        company_id, account_code, account_name, account_type, parent_account_id,
+        normal_balance, is_control_account, description
+      )
+      VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
+      RETURNING *
+    `, [
+      companyId,
+      parsed.data.accountCode,
+      parsed.data.accountName,
+      parsed.data.accountType,
+      parsed.data.parentAccountId || null,
+      parsed.data.normalBalance,
+      Boolean(parsed.data.isControlAccount),
+      parsed.data.description || null
+    ]);
+    res.status(201).json({ success: true, data: r.rows[0] });
+  } catch (err) {
+    if (err.code === '23505') return res.status(409).json({ error: 'Account code already exists in this company.' });
+    throw err;
+  }
+});
+
+// =========================================================
+// FISCAL PERIODS
+// =========================================================
+const fiscalPeriodSchema = z.object({
+  periodName: z.string().trim().min(1).max(100),
+  startDate: z.string().min(1),
+  endDate: z.string().min(1)
+});
+
+router.get('/fiscal-periods', async (req, res) => {
+  const companyId = req.companyAuth.company_id;
+  const result = await withCompanyReadOnlyTransaction(companyId, client => client.query(`
+    SELECT * FROM public.erp_fiscal_periods
+    WHERE company_id = $1
+    ORDER BY start_date DESC
+  `, [companyId]));
+  res.json({ success: true, data: result.rows });
+});
+
+router.post('/fiscal-periods', async (req, res) => {
+  const parsed = fiscalPeriodSchema.safeParse(req.body);
+  if (!parsed.success) return res.status(400).json({ error: parsed.error.issues });
+  try {
+    const r = await query(`
+      INSERT INTO public.erp_fiscal_periods (company_id, period_name, start_date, end_date, status)
+      VALUES ($1, $2, $3::date, $4::date, 'OPEN')
+      RETURNING *
+    `, [req.companyAuth.company_id, parsed.data.periodName, parsed.data.startDate, parsed.data.endDate]);
+    res.status(201).json({ success: true, data: r.rows[0] });
+  } catch (err) {
+    if (err.code === '23505') return res.status(409).json({ error: 'Fiscal period already exists.' });
+    if (err.code === '23514') return res.status(400).json({ error: 'End date must be on or after start date.' });
+    throw err;
+  }
+});
+
+// =========================================================
+// JOURNAL ENTRIES (Double-entry, Transaction-safe)
+// =========================================================
 const journalSchema = z.object({
-  entryDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
-  description: z.string().trim().min(3).max(500),
+  fiscalPeriodId: z.string().uuid().nullable().optional(),
+  journalDate: z.string().optional(),
+  referenceNumber: z.string().max(100).nullable().optional(),
+  description: z.string().max(2000).nullable().optional(),
   lines: z.array(z.object({
     accountId: z.string().uuid(),
-    description: z.string().trim().max(300).optional(),
-    debit: z.number().finite().nonnegative(),
-    credit: z.number().finite().nonnegative()
-  })).min(2).max(100)
+    description: z.string().max(1000).nullable().optional(),
+    debit: z.number().min(0).default(0),
+    credit: z.number().min(0).default(0),
+    partyId: z.string().uuid().nullable().optional(),
+    branchId: z.string().uuid().nullable().optional()
+  })).min(2)
 });
 
-function validDate(value) {
-  const date = new Date(`${value}T00:00:00.000Z`);
-  return Number.isFinite(date.getTime()) && date.toISOString().slice(0, 10) === value;
-}
-
-function financialGroup(accountCode, accountName, accountType) {
-  const code = String(accountCode || '');
-  const name = String(accountName || '').toUpperCase();
-  if (/^1000|^1010|CASH|BANK/.test(code + ' ' + name)) return 'CASH_AND_BANK';
-  if (/^1100|RECEIVABLE/.test(code + ' ' + name)) return 'ACCOUNTS_RECEIVABLE';
-  if (/^2000|PAYABLE/.test(code + ' ' + name)) return 'ACCOUNTS_PAYABLE';
-  if (/^2100|TAX PAYABLE|CURRENT LIABILITY/.test(code + ' ' + name)) return 'CURRENT_LIABILITY';
-  if (/^2300|LONG.term|LONG TERM/.test(code + ' ' + name)) return 'LONG_TERM_LIABILITY';
-  if (/^3000|OWNER.*CAPITAL/.test(code + ' ' + name)) return 'OWNER_CAPITAL';
-  if (/^3100|RETAINED/.test(code + ' ' + name)) return 'RETAINED_EARNINGS';
-  if (/^1500|NON.CURRENT|PROPERTY|EQUIPMENT/.test(code + ' ' + name)) return 'NON_CURRENT_ASSET';
-  if (accountType === 'ASSET') return 'CURRENT_ASSET';
-  if (accountType === 'REVENUE') return 'REVENUE';
-  if (accountType === 'EXPENSE') return 'EXPENSE';
-  return 'CURRENT_LIABILITY';
-}
-
-router.get('/financial-position/accounts', async (req, res) => {
-  const result = await withCompanyReadOnlyTransaction(req.companyAuth.company_id, async client => {
-    if (!await hasCompanyPermission(req, 'report-financial-position.view', client)) {
-      return { authorized: false };
-    }
-    const accounts = await client.query(`
-      SELECT id, account_code, account_name, account_type
-      FROM public.erp_chart_of_accounts
-      WHERE company_id = $1 AND status = 'ACTIVE'
-      ORDER BY account_code
-    `, [req.companyAuth.company_id]);
-    return { authorized: true, rows: accounts.rows };
-  });
-  if (!result.authorized) {
-    return res.status(403).json({ error: 'Permission denied.', code: 'PERMISSION_DENIED' });
-  }
-  res.json({
-    success: true,
-    data: result.rows.map(row => ({
-      ...row,
-      financial_group: financialGroup(row.account_code, row.account_name, row.account_type)
-    }))
-  });
-});
-
-router.post('/financial-position/accounts/initialize', async (req, res) => {
-  const result = await withCompanyTransaction(req.companyAuth.company_id, async client => {
-    if (!await hasCompanyPermission(req, 'report-financial-position.create', client)) {
-      return { authorized: false };
-    }
-    const createdCount = await ensureDefaultChartOfAccounts(client, req.companyAuth.company_id);
-    if (createdCount > 0) {
-      await logCompanyAudit(client, {
-        companyId: req.companyAuth.company_id,
-        membershipId: req.companyAuth.membership_id,
-        actionKey: 'FINANCIAL_CHART_OF_ACCOUNTS_INITIALIZED',
-        moduleKey: 'report-financial-position',
-        entityType: 'erp_chart_of_accounts',
-        newValues: { createdCount },
-        req
-      });
-    }
-    return { authorized: true, createdCount };
-  });
-  if (!result.authorized) {
-    return res.status(403).json({ error: 'Permission denied.', code: 'PERMISSION_DENIED' });
-  }
-  res.json({
-    success: true,
-    data: { createdCount: result.createdCount, alreadyInitialized: result.createdCount === 0 }
-  });
-});
-
-router.get('/financial-position', async (req, res) => {
-  const asOfDate = req.query.asOfDate ? String(req.query.asOfDate) : new Date().toISOString().slice(0, 10);
-  if (!validDate(asOfDate)) return res.status(400).json({ error: 'Invalid report as-of date.' });
+router.get('/journal-entries', async (req, res) => {
   const companyId = req.companyAuth.company_id;
-  const result = await withCompanyReadOnlyTransaction(companyId, async client => {
-    if (!await hasCompanyPermission(req, 'report-financial-position.view', client)) {
-      return { authorized: false };
-    }
-    const accountsResult = await client.query(`
-      SELECT a.id, a.account_code, a.account_name, a.account_type,
-             COALESCE(SUM(CASE WHEN e.id IS NULL THEN 0 ELSE l.debit END), 0) AS debit,
-             COALESCE(SUM(CASE WHEN e.id IS NULL THEN 0 ELSE l.credit END), 0) AS credit
-      FROM public.erp_chart_of_accounts a
-      LEFT JOIN public.erp_journal_entry_lines l
-        ON l.company_id = a.company_id AND l.account_id = a.id
-      LEFT JOIN public.erp_journal_entries e
-        ON e.company_id = l.company_id AND e.id = l.journal_entry_id
-        AND e.status = 'POSTED' AND e.journal_date <= $2::date
-      WHERE a.company_id = $1 AND a.status = 'ACTIVE'
-      GROUP BY a.id
-      ORDER BY a.account_code
-    `, [companyId, asOfDate]);
-    const countResult = await client.query(`
-      SELECT COUNT(*)::int AS count
-      FROM public.erp_journal_entries
-      WHERE company_id = $1 AND status = 'POSTED' AND journal_date <= $2::date
-    `, [companyId, asOfDate]);
-    const ledgerAccounts = accountsResult.rows.map(account => ({
-      ...account,
-      financial_group: financialGroup(account.account_code, account.account_name, account.account_type)
-    }));
-    return {
-      authorized: true,
-      data: {
-        ...summarizeFinancialPosition(ledgerAccounts, countResult.rows[0].count, asOfDate),
-        accounts: ledgerAccounts.map(({ id, account_code, account_name, account_type }) => ({
-          id,
-          code: account_code,
-          name: account_name,
-          type: account_type,
-          group: financialGroup(account_code, account_name, account_type)
-        }))
-      }
-    };
-  });
-  if (!result.authorized) {
-    return res.status(403).json({ error: 'Permission denied.', code: 'PERMISSION_DENIED' });
-  }
-  res.json({
-    success: true,
-    data: result.data
-  });
+  const result = await withCompanyReadOnlyTransaction(companyId, client => client.query(`
+    SELECT * FROM public.erp_journal_entries
+    WHERE company_id = $1
+    ORDER BY journal_date DESC, created_at DESC
+    LIMIT 100
+  `, [companyId]));
+  res.json({ success: true, data: result.rows });
 });
 
-router.post('/financial-position/journal-entries', async (req, res) => {
+router.post('/journal-entries', async (req, res) => {
   const parsed = journalSchema.safeParse(req.body);
   if (!parsed.success) return res.status(400).json({ error: parsed.error.issues });
-  const input = parsed.data;
-  if (!validDate(input.entryDate)) return res.status(400).json({ error: 'Invalid journal entry date.' });
-  const balanceError = journalBalanceError(input.lines);
-  if (balanceError) return res.status(400).json({ error: balanceError });
-  const accountIds = input.lines.map(line => line.accountId);
-  if (new Set(accountIds).size !== accountIds.length) {
-    return res.status(400).json({ error: 'Select each account only once per journal entry.' });
-  }
+
+  const balanceCheck = validateBalancedJournalLines(parsed.data.lines);
+  if (!balanceCheck.valid) return res.status(400).json({ error: balanceCheck.error, code: 'UNBALANCED_JOURNAL' });
 
   const companyId = req.companyAuth.company_id;
-  const outcome = await withCompanyTransaction(companyId, async client => {
-    if (!await hasCompanyPermission(req, 'report-financial-position.create', client)) {
-      return { type: 'forbidden' };
-    }
-    const accounts = await client.query(`
-      SELECT id FROM public.erp_chart_of_accounts
-      WHERE company_id = $1 AND id = ANY($2::uuid[]) AND status = 'ACTIVE'
-      FOR SHARE
-    `, [companyId, accountIds]);
-    if (accounts.rowCount !== accountIds.length) {
-      return { type: 'invalid-accounts' };
-    }
-
-    const id = randomUUID();
-    const journalNumber = `JE-${id.slice(0, 8).toUpperCase()}`;
-    const totalDebit = input.lines.reduce((sum, line) => sum + Number(line.debit || 0), 0).toFixed(4);
-    const totalCredit = input.lines.reduce((sum, line) => sum + Number(line.credit || 0), 0).toFixed(4);
-    await client.query(`
+  const membershipId = req.companyAuth.membership_id;
+  const client = await pool.connect();
+  try {
+    await client.query('BEGIN');
+    await client.query("SELECT set_config('app.current_company_id', $1, true)", [companyId]);
+    const journalNumber = await nextDocumentNumber(client, { companyId, moduleKey: 'journal_entry' });
+    const jeRes = await client.query(`
       INSERT INTO public.erp_journal_entries (
-        id, company_id, journal_number, journal_date, description, status,
-        total_debit, total_credit, created_by_membership_id, posted_by_membership_id, posted_at
+        company_id, fiscal_period_id, journal_number, journal_date, reference_number,
+        description, status, total_debit, total_credit, created_by_membership_id
       )
-      VALUES ($1, $2, $3, $4::date, $5, 'POSTED', $6, $7, $8, $8, NOW())
-    `, [id, companyId, journalNumber, input.entryDate, input.description,
-      totalDebit, totalCredit, req.companyAuth.membership_id]);
+      VALUES ($1, $2, $3, COALESCE($4::date, CURRENT_DATE), $5, $6, 'DRAFT', $7, $8, $9)
+      RETURNING *
+    `, [
+      companyId,
+      parsed.data.fiscalPeriodId || null,
+      journalNumber,
+      parsed.data.journalDate || null,
+      parsed.data.referenceNumber || null,
+      parsed.data.description || null,
+      balanceCheck.totalDebit,
+      balanceCheck.totalCredit,
+      membershipId
+    ]);
+    const je = jeRes.rows[0];
 
-    for (const line of input.lines) {
-      await client.query(`
+    const lines = [];
+    for (const line of parsed.data.lines) {
+      const lRes = await client.query(`
         INSERT INTO public.erp_journal_entry_lines (
-          company_id, journal_entry_id, account_id, description, debit, credit
+          company_id, journal_entry_id, account_id, description, debit, credit, party_id, branch_id
         )
-        VALUES ($1, $2, $3, $4, $5, $6)
-      `, [
-        companyId, id, line.accountId, line.description || null,
-        line.debit.toFixed(4), line.credit.toFixed(4)
-      ]);
+        VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
+        RETURNING *
+      `, [companyId, je.id, line.accountId, line.description || null, line.debit, line.credit, line.partyId || null, line.branchId || null]);
+      lines.push(lRes.rows[0]);
     }
 
     await logCompanyAudit(client, {
       companyId,
-      membershipId: req.companyAuth.membership_id,
-      actionKey: 'FINANCIAL_JOURNAL_POSTED',
-      moduleKey: 'report-financial-position',
+      membershipId,
+      actionKey: 'JOURNAL_CREATE',
+      moduleKey: 'accounting',
       entityType: 'erp_journal_entries',
-      entityId: id,
-      newValues: { journalNumber, entryDate: input.entryDate, lineCount: input.lines.length },
+      entityId: je.id,
+      newValues: { journal_number: journalNumber, total_debit: balanceCheck.totalDebit },
       req
     });
-    return {
-      type: 'created',
-      data: { id, journalNumber, entryDate: input.entryDate, status: 'POSTED' }
-    };
-  });
-  if (outcome.type === 'forbidden') {
-    return res.status(403).json({ error: 'Permission denied.', code: 'PERMISSION_DENIED' });
+
+    await client.query('COMMIT');
+    res.status(201).json({ success: true, data: { ...je, lines } });
+  } catch (err) {
+    await client.query('ROLLBACK');
+    throw err;
+  } finally {
+    client.release();
   }
-  if (outcome.type === 'invalid-accounts') {
-    return res.status(400).json({ error: 'One or more accounts are inactive or do not belong to this company.' });
+});
+
+router.post('/journal-entries/:id/post', async (req, res) => {
+  if (!uuidSchema.safeParse(req.params.id).success) return res.status(400).json({ error: 'Invalid journal entry ID.' });
+  const companyId = req.companyAuth.company_id;
+  const membershipId = req.companyAuth.membership_id;
+  const client = await pool.connect();
+  try {
+    await client.query('BEGIN');
+    await client.query("SELECT set_config('app.current_company_id', $1, true)", [companyId]);
+    const jeRes = await client.query(
+      `SELECT * FROM public.erp_journal_entries WHERE company_id = $1 AND id = $2 FOR UPDATE`,
+      [companyId, req.params.id]
+    );
+    if (!jeRes.rowCount) {
+      await client.query('ROLLBACK');
+      return res.status(404).json({ error: 'Journal entry not found.' });
+    }
+    const je = jeRes.rows[0];
+    if (je.status !== 'DRAFT') {
+      await client.query('ROLLBACK');
+      return res.status(409).json({ error: `Journal entry cannot be posted from status ${je.status}.` });
+    }
+    if (je.fiscal_period_id) {
+      const fp = await client.query(
+        `SELECT status FROM public.erp_fiscal_periods WHERE company_id = $1 AND id = $2`,
+        [companyId, je.fiscal_period_id]
+      );
+      if (fp.rowCount && fp.rows[0].status !== 'OPEN') {
+        await client.query('ROLLBACK');
+        return res.status(409).json({ error: 'Fiscal period is closed.' });
+      }
+    }
+
+    const updated = await client.query(`
+      UPDATE public.erp_journal_entries
+      SET status = 'POSTED', posted_by_membership_id = $2, posted_at = NOW(), updated_at = NOW()
+      WHERE id = $1
+      RETURNING *
+    `, [je.id, membershipId]);
+
+    await logCompanyAudit(client, {
+      companyId,
+      membershipId,
+      actionKey: 'JOURNAL_POST',
+      moduleKey: 'accounting',
+      entityType: 'erp_journal_entries',
+      entityId: je.id,
+      req
+    });
+
+    await client.query('COMMIT');
+    res.json({ success: true, data: updated.rows[0] });
+  } catch (err) {
+    await client.query('ROLLBACK');
+    throw err;
+  } finally {
+    client.release();
   }
-  res.status(201).json({ success: true, data: outcome.data });
+});
+
+// =========================================================
+// PAYMENTS & TAX RATES
+// =========================================================
+router.get('/payments', async (req, res) => {
+  const companyId = req.companyAuth.company_id;
+  const result = await withCompanyReadOnlyTransaction(companyId, client => client.query(`
+    SELECT * FROM public.erp_payments
+    WHERE company_id = $1
+    ORDER BY payment_date DESC, created_at DESC
+    LIMIT 100
+  `, [companyId]));
+  res.json({ success: true, data: result.rows });
+});
+
+router.get('/tax-rates', async (req, res) => {
+  const companyId = req.companyAuth.company_id;
+  const result = await withCompanyReadOnlyTransaction(companyId, client => client.query(`
+    SELECT * FROM public.erp_tax_rates
+    WHERE company_id = $1
+    ORDER BY tax_code ASC
+  `, [companyId]));
+  res.json({ success: true, data: result.rows });
 });
 
 export default router;

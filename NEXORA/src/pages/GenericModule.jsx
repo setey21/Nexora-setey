@@ -4,7 +4,17 @@ import { Construction, Eye, Settings } from 'lucide-react';
 import { getActiveDepartments, getCompanyPreferenceModule, getCompanyPreferences, getData, getPasswordPolicy, updateData, deleteData, generateReferenceNumber, logActivity, saveData, getStockBalance, getSession, hasPermission, isCompanyModuleActive } from '../services/storage';
 import {
   createCompanyBackup, downloadCompanyBackup, getCompanyBackups, restoreCompanyBackup,
-  restoreSavedCompanyBackup
+  restoreSavedCompanyBackup,   getCompanySales, createCompanySale, confirmCompanySale, cancelCompanySale, returnCompanySale,
+  getCompanyPurchaseOrders, createCompanyPurchaseOrder, approveCompanyPurchaseOrder,
+  getCompanyGoodsReceipts, createCompanyGoodsReceipt, confirmCompanyGoodsReceipt,
+  getCompanyStoreRequests, createCompanyStoreRequest, approveCompanyStoreRequest, rejectCompanyStoreRequest,
+  getCompanyStockIssues, createCompanyStockIssue, confirmCompanyStockIssue, cancelCompanyStockIssue,
+  getCompanyStockTransfers, createCompanyStockTransfer, dispatchCompanyStockTransfer, receiveCompanyStockTransfer,
+  getCompanyStockReturns, createCompanyStockReturn, confirmCompanyStockReturn,
+  getCompanyStockAdjustments, createCompanyStockAdjustment, approveCompanyStockAdjustment,
+  getCompanyStockCounts, createCompanyStockCount, approveCompanyStockCount,
+  getCompanyItemConsumptions, createCompanyItemConsumption, confirmCompanyItemConsumption,
+  getAllCompanyErpMasters, getAllCompanyParties, getCompanyStores, getCompanyStockBalances
 } from '../services/authApi';
 import TradeElements, { getTradeElementKey, getTradeElementName, TradeElementSelector } from '../components/TradeElements';
 import VoucherPreview from '../components/VoucherPreview';
@@ -26,10 +36,10 @@ const configs = {
   employee:{title:'Employees',section:'employees',fields:[['id','Employee ID'],['fullName','Full Name'],['gender','Gender','select:Male,Female,Other'],['dateOfBirth','Date of Birth','date'],['phone','Phone'],['email','Email'],['address','Address'],['department','Department'],['position','Position'],['employmentDate','Employment Date','date'],['username','Username'],['role','User Role'],['status','Account Status','select:Active,Inactive']]},
   customer:{title:'Customers',section:'customers',fields:[['code','Customer Code'],['customerType','Customer Type','select:Personal,Organizational'],['name','Name / Organization'],['phone','Phone'],['email','Email'],['address','Address'],['identification','ID / Tax Number'],['contactPerson','Contact Person']]},
   supplier:{title:'Suppliers',section:'suppliers',fields:[['code','Supplier Code'],['supplierType','Supplier Type','select:Personal,Organizational'],['name','Name / Organization'],['phone','Phone'],['email','Email'],['address','Address'],['identification','Tax Identification'],['contactPerson','Contact Person']]},
-  'cash-sales':{title:'Cash Sales',section:'sales',transaction:true,stockEffect:'sale',fields:[['customer','Customer','customer'],['item','Trade Element','item'],['quantity','Quantity','number'],['unitPrice','Unit Price','number'],['discount','Discount','number'],['tax','Tax','number'],['paymentMethod','Payment Method','payment-method'],['amountPaid','Amount Paid','number']]},
-  'credit-sales':{title:'Credit Sales',section:'creditSales',transaction:true,stockEffect:'sale',fields:[['customer','Customer','customer'],['item','Trade Element','item'],['quantity','Quantity','number'],['unitPrice','Unit Price','number'],['discount','Discount','number'],['tax','Tax','number'],['paymentMethod','Payment Method','payment-method'],['dueDate','Due Date','date'],['amountPaid','Amount Paid','number']]},
+  'cash-sales':{title:'Cash Sales',section:'sales',transaction:true,stockEffect:'sale',fields:[['customer','Customer','customer'],['store','Store','store'],['item','Trade Element','item'],['quantity','Quantity','number'],['unitPrice','Unit Price','number'],['discount','Discount','number'],['tax','Tax','number'],['paymentMethod','Payment Method','payment-method'],['amountPaid','Amount Paid','number']]},
+  'credit-sales':{title:'Credit Sales',section:'creditSales',transaction:true,stockEffect:'sale',fields:[['customer','Customer','customer'],['store','Store','store'],['item','Trade Element','item'],['quantity','Quantity','number'],['unitPrice','Unit Price','number'],['discount','Discount','number'],['tax','Tax','number'],['paymentMethod','Payment Method','payment-method'],['dueDate','Due Date','date'],['amountPaid','Amount Paid','number']]},
   'sales-return':{title:'Sales Returns',section:'salesReturns',transaction:true,fields:[['salesReference','Original Sales Reference'],['customer','Customer','customer'],['item','Trade Element','item'],['quantity','Returned Quantity','number'],['reason','Return Reason'],['refundAmount','Refund Amount','number'],['status','Status','select:Pending,Accepted,Rejected']]},
-  'purchase-order':{title:'Purchase Orders',section:'purchaseOrders',transaction:true,fields:[['supplier','Supplier','supplier'],['orderDate','Order Date','date'],['expectedDate','Expected Delivery','date'],['item','Trade Element','item'],['quantity','Quantity','number'],['unitCost','Unit Cost','number'],['discount','Discount','number'],['tax','Tax','number'],['status','Status','select:Pending,Ordered,Received,Cancelled']]},
+  'purchase-order':{title:'Purchase Orders',section:'purchaseOrders',transaction:true,fields:[['supplier','Supplier','supplier'],['store','Store','store'],['orderDate','Order Date','date'],['expectedDate','Expected Delivery','date'],['item','Trade Element','item'],['quantity','Quantity','number'],['unitCost','Unit Cost','number'],['discount','Discount','number'],['tax','Tax','number'],['status','Status','select:Pending,Ordered,Received,Cancelled']]},
   'goods-receiving':{title:'Goods Receiving',section:'goodsReceipts',transaction:true,stockEffect:'receive',fields:[['purchaseReference','Purchase Order Reference'],['supplier','Supplier','supplier'],['item','Trade Element','item'],['receivedQuantity','Received Quantity','number'],['damagedQuantity','Damaged Quantity','number'],['store','Store','store'],['batchNumber','Batch Number'],['expiryDate','Expiry Date','date'],['receivingDate','Receiving Date','date']]},
   'store-request':{title:'Store Requests',section:'storeRequests',transaction:true,fields:[['department','Department'],['employee','Employee','employee'],['item','Trade Element','item'],['quantity','Requested Quantity','number'],['purpose','Purpose'],['remarks','Remarks'],['requestDate','Request Date','date'],['status','Status','select:Pending,Approved,Rejected']]},
   'store-issue':{title:'Store Issues',section:'storeIssues',transaction:true,stockEffect:'issue',fields:[['requestReference','Store Request Reference'],['issuingStore','Issuing Store','store'],['department','Receiving Department'],['item','Trade Element','item'],['issuedQuantity','Issued Quantity','number'],['issuingEmployee','Issuing Employee','employee'],['receivingEmployee','Receiving Employee','employee'],['issueDate','Issue Date','date']]},
@@ -283,7 +293,7 @@ function OperationSettingsModal({ moduleKey, title, data, onClose }) {
     showTax: true,
     showDiscount: true
   });
-  const save = event => {
+  const save = async event => {
     event.preventDefault();
     const latest = getData();
     latest.settings = latest.settings || {};
@@ -322,6 +332,14 @@ function VoucherOperationModule({ moduleKey, config }) {
   const [operationSettingsOpen, setOperationSettingsOpen] = useState(false);
   const [message, setMessage] = useState('');
   const [messageType, setMessageType] = useState('error');
+  const [remoteRecords, setRemoteRecords] = useState([]);
+  const [remoteItems, setRemoteItems] = useState([]);
+  const [remoteParties, setRemoteParties] = useState([]);
+  const [remoteStores, setRemoteStores] = useState([]);
+  const [remoteStockBalances, setRemoteStockBalances] = useState([]);
+  const [remoteLoading, setRemoteLoading] = useState(false);
+  const [remoteError, setRemoteError] = useState('');
+  const [submitting, setSubmitting] = useState(false);
   const data = useMemo(() => getData(), [tick]);
   const session = getSession();
   const username = session?.username;
@@ -350,16 +368,87 @@ function VoucherOperationModule({ moduleKey, config }) {
   ].filter(Boolean));
   const additionalHeaderFields = headerFields.filter(([key]) => !standardFieldKeys.has(key));
   const dueDateField = additionalHeaderFields.find(([key]) => key === 'dueDate');
-  const items = [
-    ...(data.items || []).map(item => ({ ...item, type: 'Item' })),
-    ...(data.products || []).map(item => ({ ...item, type: 'Product' })),
-    ...(isSalesOperation ? (data.services || []).map(item => ({ ...item, type: 'Service' })) : [])
-  ].filter(item => String(item.state || item.status || 'Active').toLowerCase() !== 'inactive');
-  const records = (data[config.section] || []).filter(record =>
+  const items = remoteItems.filter(item =>
+    String(item.state || item.status || 'Active').toLowerCase() !== 'inactive'
+  );
+  const records = (remoteRecords.length ? remoteRecords : (data[config.section] || [])).filter(record =>
     (!search || JSON.stringify(record).toLowerCase().includes(search.toLowerCase()))
     && (!statusFilter || String(record.status || '').toLowerCase() === statusFilter.toLowerCase())
   );
+  const serverData = useMemo(() => ({
+    ...data,
+    items: remoteItems.filter(item => item.type === 'Item' || item.itemType === 'item'),
+    products: remoteItems.filter(item => item.type === 'Product' || item.itemType === 'product'),
+    services: remoteItems.filter(item => item.type === 'Service' || item.itemType === 'service'),
+    stores: remoteStores.map(store => ({
+      ...store,
+      name: store.name || store.branch_name || store.code || store.id,
+      status: store.status || 'ACTIVE'
+    })),
+    customers: isSalesOperation
+      ? remoteParties.filter(party => party.partyType === 'CUSTOMER')
+      : data.customers || [],
+    suppliers: !isSalesOperation
+      ? remoteParties.filter(party => party.partyType === 'SUPPLIER')
+      : data.suppliers || []
+  }), [data, remoteItems, remoteStores, remoteParties, isSalesOperation]);
   const notify = (text, type = 'error') => { setMessage(text); setMessageType(type); };
+
+  useEffect(() => {
+    let active = true;
+    const loaders = {
+      'cash-sales': getCompanySales,
+      'credit-sales': getCompanySales,
+      'sales-return': getCompanySales,
+      'purchase-order': getCompanyPurchaseOrders,
+      'goods-receiving': getCompanyGoodsReceipts,
+      'store-request': getCompanyStoreRequests,
+      'store-issue': getCompanyStockIssues,
+      'store-transfer': getCompanyStockTransfers,
+      'store-return': getCompanyStockReturns,
+      'stock-adjustment': getCompanyStockAdjustments,
+      'item-consumption': getCompanyItemConsumptions
+    };
+    if (!loaders[moduleKey]) return undefined;
+    setRemoteLoading(true);
+    setRemoteError('');
+    Promise.all([
+      loaders[moduleKey](
+        moduleKey === 'cash-sales' || moduleKey === 'credit-sales'
+          ? { saleType: moduleKey === 'cash-sales' ? 'CASH' : 'CREDIT', pageSize: 100 }
+          : { pageSize: 100 }
+      ).catch(error => { throw error; }),
+      getAllCompanyErpMasters('item', { status: 'ACTIVE', pageSize: 100 }),
+      getAllCompanyErpMasters('product', { status: 'ACTIVE', pageSize: 100 }),
+      getAllCompanyErpMasters('service', { status: 'ACTIVE', pageSize: 100 }),
+      getAllCompanyParties({ partyType: isSalesOperation ? 'CUSTOMER' : 'SUPPLIER', status: 'ACTIVE', pageSize: 100 }).catch(() => []),
+      getCompanyStores('ACTIVE'),
+      getCompanyStockBalances({ pageSize: 100 })
+    ]).then(([result, itemRows, productRows, serviceRows, partyRows, storeResult, stockResult]) => {
+      if (!active) return;
+      setRemoteRecords(result.items || []);
+      setRemoteItems([
+        ...itemRows.map(row => ({ ...row, type: 'Item', itemType: 'item' })),
+        ...productRows.map(row => ({ ...row, type: 'Product', itemType: 'product' })),
+        ...serviceRows.map(row => ({ ...row, type: 'Service', itemType: 'service' }))
+      ]);
+      setRemoteParties(Array.isArray(partyRows) ? partyRows : partyRows.items || []);
+      setRemoteStores(
+        (Array.isArray(storeResult) ? storeResult : (storeResult.items || storeResult.data || []))
+          .filter(store => String(store.status || 'ACTIVE').toUpperCase() !== 'INACTIVE')
+      );
+      setRemoteStockBalances(stockResult.data || stockResult.items || []);
+    }).catch(error => {
+      if (active) {
+        const message = error.message || 'Could not load server-side business records.';
+        setRemoteError(message);
+        notify(message);
+      }
+    }).finally(() => {
+      if (active) setRemoteLoading(false);
+    });
+    return () => { active = false; };
+  }, [moduleKey, tick]);
 
   const blankLine = () => ({
     id: generateReferenceNumber('VLI'),
@@ -381,11 +470,15 @@ function VoucherOperationModule({ moduleKey, config }) {
   const startNew = () => {
     if (!canCreate) { notify(`You do not have Create permission for ${config.title.toLowerCase()}.`); return; }
     let voucherNumber;
-    try {
-      voucherNumber = generateVoucherNumber(moduleKey, { data });
-    } catch (error) {
-      notify(error.message);
-      return;
+    if (['cash-sales', 'credit-sales'].includes(moduleKey)) {
+      voucherNumber = 'Pending server generation';
+    } else {
+      try {
+        voucherNumber = generateVoucherNumber(moduleKey, { data });
+      } catch (error) {
+        notify(error.message);
+        return;
+      }
     }
     const defaults = Object.fromEntries(config.fields.map(([key, , type]) => [
       key,
@@ -396,12 +489,24 @@ function VoucherOperationModule({ moduleKey, config }) {
     defaults.reference = voucherNumber;
     defaults.date = defaults.date || localVoucherDate();
     defaults.preparedBy = employee.name;
+    if (['cash-sales', 'credit-sales'].includes(moduleKey)) {
+      defaults.idempotencyKey = globalThis.crypto?.randomUUID?.()
+        || `${Date.now()}-${Math.random().toString(36).slice(2)}`;
+    }
     if (supportsAmountPaid) defaults.amountPaid = 0;
     const operationSettings = data.settings?.operationSettings?.[moduleKey];
     if (operationSettings?.defaultWarehouse) {
       ['store', 'issuingStore', 'sourceStore'].forEach(key => {
         if (config.fields.some(([fieldKey]) => fieldKey === key)) defaults[key] = operationSettings.defaultWarehouse;
       });
+    } else {
+      const firstStore = remoteStores.find(store => String(store.status || 'ACTIVE').toUpperCase() !== 'INACTIVE');
+      if (firstStore) {
+        const storeName = firstStore.name || firstStore.branch_name || firstStore.code || firstStore.id;
+        ['store', 'issuingStore', 'sourceStore'].forEach(key => {
+          if (config.fields.some(([fieldKey]) => fieldKey === key)) defaults[key] = storeName;
+        });
+      }
     }
     defaults.status = config.fields.some(([key]) => key === 'status') ? defaults.status : 'Confirmed';
     setEditing(defaults);
@@ -606,7 +711,7 @@ function VoucherOperationModule({ moduleKey, config }) {
     setMessage('');
   };
 
-  const save = event => {
+  const save = async event => {
     event.preventDefault();
     const action = editing.id ? 'edit' : 'create';
     if (!hasPermission(username, moduleKey, action)) { notify(`You do not have ${action.toUpperCase()} permission for ${config.title.toLowerCase()}.`); return; }
@@ -643,7 +748,7 @@ function VoucherOperationModule({ moduleKey, config }) {
 
     if (!record.lines.length) { notify('Add at least one trade element.'); return; }
     for (const [key, label] of config.fields.filter(([, , type]) => type === 'store')) {
-      const activeStoreNames = (data.stores || [])
+      const activeStoreNames = (serverData.stores || [])
         .filter(store => String(store.status || 'Active').toLowerCase() !== 'inactive')
         .map(store => store.name || store.code || store.id);
       if (!record[key] || (!activeStoreNames.includes(record[key]) && previous?.[key] !== record[key])) {
@@ -732,6 +837,16 @@ function VoucherOperationModule({ moduleKey, config }) {
       notify('Amount Paid must be zero or greater.');
       return;
     }
+    if (moduleKey === 'cash-sales' && record.amountPaid !== undefined
+      && Number(record.amountPaid) + 0.0001 < operationTotals.total) {
+      notify(`Amount Paid must cover the Cash Sales total of ${formatCurrency(operationTotals.total)}.`);
+      return;
+    }
+    if (moduleKey === 'cash-sales' && record.amountPaid !== undefined
+      && Number(record.amountPaid) > operationTotals.total + 0.0001) {
+      notify('Overpayment is blocked until exchange-liability accounting is configured.');
+      return;
+    }
     if (String(record.status || '').toLowerCase() === 'approved'
       && String(previous?.status || '').toLowerCase() !== 'approved'
       && !hasPermission(username, moduleKey, 'approve')) {
@@ -743,26 +858,6 @@ function VoucherOperationModule({ moduleKey, config }) {
       && !hasPermission(username, moduleKey, 'reject')) {
       notify('You do not have REJECT permission for this module.');
       return;
-    }
-
-    if (!existed) {
-      const stockStore = config.stockEffect === 'transfer'
-        ? record.sourceStore
-        : record.store || record.issuingStore || record.sourceStore || 'Main Store';
-      if (['issue', 'consume', 'sale', 'transfer'].includes(config.stockEffect)) {
-        const requiredByItem = new Map();
-        record.lines.forEach(line => {
-          if (!lineTracksInventory(line, data)) return;
-          const quantity = Number(line.quantity || 0);
-          requiredByItem.set(line.item, (requiredByItem.get(line.item) || 0) + quantity);
-        });
-        for (const [item, quantity] of requiredByItem) {
-          if (getStockBalance(item, stockStore) < quantity) {
-            notify(`Insufficient stock for ${item} at ${stockStore}. Transaction was not posted.`);
-            return;
-          }
-        }
-      }
     }
 
     const rawTotal = record.lines.reduce((sum, line) => sum + lineTotal(line), 0);
@@ -784,6 +879,260 @@ function VoucherOperationModule({ moduleKey, config }) {
         : 0;
     }
     record.status = record.status || 'Confirmed';
+
+    if (existed) {
+      notify('Editing posted ERP transactions is not allowed. Cancel or create a reversal instead.');
+      return;
+    }
+
+    const itemIdFor = line => {
+      if (line.itemKey) {
+        const keySuffix = String(line.itemKey).includes(':')
+          ? String(line.itemKey).split(':').pop()
+          : String(line.itemKey);
+        const keyed = remoteItems.find(item => item.id === keySuffix || getTradeElementKey(item) === line.itemKey);
+        if (keyed?.id) return keyed.id;
+      }
+      const named = remoteItems.find(item => getTradeElementName(item) === line.item);
+      return named?.id || null;
+    };
+    const partyIdFor = (value, partyType) => {
+      if (!value) return null;
+      const party = remoteParties.find(row =>
+        row.id === value
+        || row.name === value
+        || row.code === value
+        || row.fullName === value
+      );
+      if (party?.partyType) return party.partyType === partyType ? party.id : null;
+      return party?.id || null;
+    };
+    const storeIdFor = value => {
+      if (!value) return null;
+      const store = remoteStores.find(row =>
+        row.id === value || row.code === value || row.name === value || row.branch_name === value
+      );
+      return store?.id || null;
+    };
+
+    if (submitting) return;
+    setSubmitting(true);
+    try {
+      let apiResult = null;
+      if (moduleKey === 'cash-sales' || moduleKey === 'credit-sales') {
+        const customerPartyId = partyIdFor(record.customer, 'CUSTOMER');
+        const storeId = storeIdFor(record.store);
+        if (!customerPartyId) throw new Error('Select an active customer for this sale.');
+        if (!storeId) throw new Error('Select an active store for this sale.');
+        const linesPayload = record.lines.map(line => ({
+          itemId: itemIdFor(line),
+          quantity: Number(line.quantity || line.quantity),
+          unitPrice: Number(line.unitPrice || 0),
+          discount: Number(line.discount || 0),
+          tax: Number(line.taxRate || line.tax || 0)
+        }));
+        if (linesPayload.some(line => !line.itemId)) throw new Error('Select one active trade element for every sales line.');
+        apiResult = await createCompanySale({
+          saleType: moduleKey === 'cash-sales' ? 'CASH' : 'CREDIT',
+          customerPartyId,
+          storeId,
+          saleDate: record.date,
+          amountPaid: Number(record.amountPaid || 0),
+          currency: 'ETB',
+          idempotencyKey: record.idempotencyKey || (globalThis.crypto?.randomUUID?.() || `${Date.now()}-${Math.random().toString(36).slice(2)}`),
+          data: { paymentMethod: record.paymentMethod || '', dueDate: record.dueDate || null },
+          lines: linesPayload
+        });
+        await confirmCompanySale(apiResult.data.id, storeId);
+      } else if (moduleKey === 'sales-return') {
+        const original = remoteRecords.find(row =>
+          String(row.id) === String(record.salesReference)
+          || String(row.voucher_number) === String(record.salesReference)
+        );
+        if (!original) throw new Error('Select an original sale that exists in the server.');
+        const storeId = storeIdFor(record.store);
+        const linesPayload = record.lines.map(line => ({
+          itemId: itemIdFor(line),
+          quantity: Number(line.quantity || 0)
+        }));
+        if (linesPayload.some(line => !line.itemId)) throw new Error('Select one active trade element for every return line.');
+        apiResult = await returnCompanySale(original.id, {
+          storeId,
+          reason: record.reason || null,
+          lines: linesPayload
+        });
+      } else if (moduleKey === 'purchase-order') {
+        const supplierId = partyIdFor(record.supplier, 'SUPPLIER');
+        if (!supplierId) throw new Error('Select an active supplier for this purchase order.');
+        const storeId = storeIdFor(record.store);
+        if (!storeId) throw new Error('Select an active receiving store for this purchase order.');
+        const linesPayload = record.lines.map(line => ({
+          itemId: itemIdFor(line),
+          quantity: Number(line.quantity || 0),
+          unitCost: Number(line.unitCost || 0),
+          discount: Number(line.discount || 0),
+          tax: Number(line.taxRate || line.tax || 0)
+        }));
+        if (linesPayload.some(line => !line.itemId)) throw new Error('Select one active trade element for every purchase-order line.');
+        apiResult = await createCompanyPurchaseOrder({
+          supplierId,
+          storeId,
+          orderDate: record.orderDate || record.date,
+          expectedDate: record.expectedDate || null,
+          currency: 'ETB',
+          notes: record.remarks || null,
+          lines: linesPayload
+        });
+        if (/approved|ordered/i.test(String(record.status || '')) && apiResult.data?.id) {
+          apiResult = await approveCompanyPurchaseOrder(apiResult.data.id);
+        }
+      } else if (moduleKey === 'goods-receiving') {
+        const purchase = remoteRecords.find(row =>
+          String(row.id) === String(record.purchaseReference)
+          || String(row.order_number) === String(record.purchaseReference)
+        );
+        const supplierId = partyIdFor(record.supplier, 'SUPPLIER');
+        const storeId = storeIdFor(record.store);
+        if (!storeId) throw new Error('Select an active store for goods receiving.');
+        const linesPayload = record.lines.map(line => ({
+          itemId: itemIdFor(line),
+          quantity: Number(line.receivedQuantity || line.quantity || 0) - Number(line.damagedQuantity || 0),
+          unitCost: Number(line.unitCost || 0),
+          batchNumber: line.batchNumber || null,
+          serialNumber: line.serialNumber || null,
+          expiryDate: line.expiryDate || null
+        }));
+        if (linesPayload.some(line => !line.itemId || line.quantity <= 0)) throw new Error('Enter valid received quantities for every line.');
+        apiResult = await createCompanyGoodsReceipt({
+          purchaseOrderId: purchase?.id || null,
+          supplierId,
+          storeId,
+          receiptDate: record.receivingDate || record.date,
+          notes: record.remarks || null,
+          lines: linesPayload
+        });
+        await confirmCompanyGoodsReceipt(apiResult.data.id);
+      } else if (moduleKey === 'store-request') {
+        const department = remoteStores.length ? remoteParties.find(row => false) : null;
+        const departmentId = null;
+        apiResult = await createCompanyStoreRequest({
+          requestingDepartmentId: departmentId,
+          requestDate: record.requestDate || record.date,
+          requiredDate: record.requiredDate || null,
+          notes: record.remarks || record.purpose || null,
+          lines: record.lines.map(line => ({
+            itemId: itemIdFor(line),
+            requestedQuantity: Number(line.quantity || 0),
+            notes: line.remarks || null
+          }))
+        });
+        if (/approved/i.test(String(record.status || '')) && apiResult.data?.id) {
+          apiResult = await approveCompanyStoreRequest(apiResult.data.id, apiResult.data.lines?.map(line => ({
+            id: line.id,
+            approvedQuantity: Number(line.requested_quantity)
+          })) || []);
+        }
+      } else if (moduleKey === 'store-issue') {
+        const request = remoteRecords.find(row =>
+          String(row.id) === String(record.requestReference)
+          || String(row.request_number) === String(record.requestReference)
+        );
+        const storeId = storeIdFor(record.issuingStore);
+        if (!storeId) throw new Error('Select an issuing store.');
+        apiResult = await createCompanyStockIssue({
+          requestId: request?.id || null,
+          storeId,
+          issueDate: record.issueDate || record.date,
+          notes: record.remarks || null,
+          lines: record.lines.map(line => ({
+            itemId: itemIdFor(line),
+            quantity: Number(line.issuedQuantity || line.quantity || 0)
+          }))
+        });
+        await confirmCompanyStockIssue(apiResult.data.id);
+      } else if (moduleKey === 'store-transfer') {
+        const sourceStoreId = storeIdFor(record.sourceStore);
+        const destinationStoreId = storeIdFor(record.destinationStore);
+        if (!sourceStoreId || !destinationStoreId) throw new Error('Select source and destination stores.');
+        apiResult = await createCompanyStockTransfer({
+          sourceStoreId,
+          destinationStoreId,
+          transferDate: record.transferDate || record.date,
+          notes: record.reason || null,
+          lines: record.lines.map(line => ({
+            itemId: itemIdFor(line),
+            quantity: Number(line.quantity || 0)
+          }))
+        });
+        if (/approved|completed/i.test(String(record.status || ''))) {
+          apiResult = await dispatchCompanyStockTransfer(apiResult.data.id);
+          if (/completed/i.test(String(record.status || ''))) {
+            apiResult = await receiveCompanyStockTransfer(apiResult.data.id);
+          }
+        }
+      } else if (moduleKey === 'store-return') {
+        const storeId = storeIdFor(record.store);
+        if (!storeId) throw new Error('Select a store for this return.');
+        apiResult = await createCompanyStockReturn({
+          storeId,
+          returnDate: record.returnDate || record.date,
+          returnType: 'ISSUE_RETURN',
+          referenceDocumentId: null,
+          reason: record.reason || null,
+          lines: record.lines.map(line => ({
+            itemId: itemIdFor(line),
+            quantity: Number(line.quantity || 0),
+            conditionStatus: record.condition || 'GOOD'
+          }))
+        });
+        await confirmCompanyStockReturn(apiResult.data.id);
+      } else if (moduleKey === 'stock-adjustment') {
+        const storeId = storeIdFor(record.store);
+        if (!storeId) throw new Error('Select a store for this adjustment.');
+        apiResult = await createCompanyStockAdjustment({
+          storeId,
+          adjustmentDate: record.adjustmentDate || record.date,
+          adjustmentType: 'COUNT',
+          reason: record.reason || null,
+          lines: record.lines.map(line => ({
+            itemId: itemIdFor(line),
+            adjustedQuantity: Number(line.physicalQuantity ?? line.quantity ?? 0),
+            reason: line.reason || record.reason || null
+          }))
+        });
+        if (/approved/i.test(String(record.status || ''))) {
+          apiResult = await approveCompanyStockAdjustment(apiResult.data.id);
+        }
+      } else if (moduleKey === 'item-consumption') {
+        const storeId = storeIdFor(record.store);
+        if (!storeId) throw new Error('Select a store for consumption.');
+        apiResult = await createCompanyItemConsumption({
+          storeId,
+          departmentId: null,
+          consumptionDate: record.consumptionDate || record.date,
+          consumedByMembershipId: null,
+          purpose: record.purpose || record.remarks || null,
+          lines: record.lines.map(line => ({
+            itemId: itemIdFor(line),
+            quantity: Number(line.quantity || 0)
+          }))
+        });
+        await confirmCompanyItemConsumption(apiResult.data.id);
+      } else {
+        throw new Error(`Server integration is not available for ${moduleKey}.`);
+      }
+      setTick(value => value + 1);
+      notify(`${config.title} saved successfully.`, 'success');
+    } catch (error) {
+      setSubmitting(false);
+      notify(error.message || 'The ERP transaction could not be saved.');
+      return;
+    }
+    setSubmitting(false);
+    setEditing(null);
+    setLines([]);
+    setPreview(null);
+    return;
 
     if (!existed && config.stockEffect && (config.stockEffect !== 'adjust' || record.status === 'Approved')) {
       applyStockEffect(record, config.stockEffect);
@@ -860,6 +1209,8 @@ function VoucherOperationModule({ moduleKey, config }) {
       </div>}
     </div>
     {message && <div className={`sales-voucher-message ${messageType}`} role={messageType === 'error' ? 'alert' : 'status'}>{message}</div>}
+    {remoteLoading && <div className="sales-voucher-message status" role="status">Loading live company data...</div>}
+    {!remoteLoading && remoteError && <div className="sales-voucher-message error" role="alert">Live company data could not be loaded: {remoteError}</div>}
     {!editing && <section className="panel">
       <div className="filter-bar sales-voucher-filter">
         <input placeholder={`Search ${config.title.toLowerCase()}...`} value={search} onChange={event => setSearch(event.target.value)} />
@@ -906,7 +1257,7 @@ function VoucherOperationModule({ moduleKey, config }) {
             label={label}
             type={type}
             value={editing[key] || ''}
-            data={data}
+            data={serverData}
           />)}
           {remarksField
             ? <Field key={remarksField[0]} name={remarksField[0]} label={remarksField[1]} type="text" value={editing[remarksField[0]] || ''} data={data} className="remarks-header" />
@@ -917,7 +1268,7 @@ function VoucherOperationModule({ moduleKey, config }) {
             label={dueDateField[1]}
             type={dueDateField[2]}
             value={editing[dueDateField[0]] || ''}
-            data={data}
+            data={serverData}
             className="due-date-header"
           />}
           {additionalHeaderFields.filter(([key]) => key !== 'dueDate').map(([key, label, type]) => {
@@ -942,7 +1293,7 @@ function VoucherOperationModule({ moduleKey, config }) {
                 .filter(option => option.value);
               return <SearchableReferenceField key={key} label={label} name={key} value={editing[key] || ''} options={options} onSelect={applyReferenceSelection} />;
             }
-            return <Field key={key} name={key} label={label} type={type} value={editing[key] || ''} data={data} />;
+            return <Field key={key} name={key} label={label} type={type} value={editing[key] || ''} data={serverData} />;
           })}
         </div>
         <VoucherItemEntry
@@ -951,10 +1302,26 @@ function VoucherOperationModule({ moduleKey, config }) {
           onChangeLines={setLines}
           moduleKey={moduleKey}
           lineConfig={lineConfig}
-          data={data}
+          data={serverData}
           editing={editing}
           disabled={editing.id ? !canEdit : !canCreate}
-          stockFor={(itemName, storeName) => getStockBalance(itemName, storeName)}
+          stockFor={(itemName, storeName) => {
+            const item = remoteItems.find(candidate => getTradeElementName(candidate) === itemName);
+            const store = remoteStores.find(candidate =>
+              candidate.id === storeName
+              || candidate.code === storeName
+              || candidate.name === storeName
+              || candidate.branch_name === storeName
+            );
+            const balance = remoteStockBalances.find(row =>
+              (item?.id && row.item_id === item.id)
+              && (store?.id ? row.store_id === store.id : row.store_name === storeName)
+            ) || remoteStockBalances.find(row =>
+              row.item_name === itemName
+              && (row.store_name === storeName || row.store_id === store?.id)
+            );
+            return Number(balance?.quantity || 0);
+          }}
           formatCurrency={formatCurrency}
           notify={notify}
         />
@@ -962,7 +1329,9 @@ function VoucherOperationModule({ moduleKey, config }) {
           <div className="sales-voucher-actions">
             <button type="button" onClick={event => openPreview(event.currentTarget.form)}>See Preview</button>
             <button type="button" onClick={() => setEditing(null)}>Cancel</button>
-            <button className="primary" disabled={editing.id ? !canEdit : !canCreate}>Save</button>
+            <button className="primary" disabled={submitting || (editing.id ? !canEdit : !canCreate)}>
+              {submitting ? 'Saving...' : 'Save'}
+            </button>
           </div>
           {lineConfig.unitPriceKey ? <dl className="sales-voucher-totals">
             <div><dt>Subtotal</dt><dd>{formatCurrency(operationTotals.subtotal)}</dd></div>
@@ -1110,9 +1479,17 @@ function Field({name,label,type='',value,data,className='' }){
   if(type?.startsWith('select:')) return <label className={className}>{label}<select name={name} defaultValue={value}>{type.slice(7).split(',').map(v=><option key={v}>{v}</option>)}</select></label>;
   if(type==='store'){
     const activeStores=(data.stores||[]).filter(store=>String(store.status||'Active').toLowerCase()!=='inactive');
-    const options=activeStores.map(store=>store.name||store.code||store.id).filter(Boolean);
-    if(value&&!options.includes(value)) options.unshift(value);
-    return <label className={className}>{label}<select name={name} defaultValue={value}><option value="">Select active store...</option>{options.map(option=><option key={option}>{option}</option>)}</select></label>;
+    const options=activeStores.map(store=>({
+      id:String(store.id||store.code||store.name||''),
+      label:`${store.name||'Unnamed store'}${store.code?' — '+store.code:''}`
+    })).filter(option=>option.id);
+    const selectedOption=value
+      ? options.find(option=>option.id===String(value)||option.label.startsWith(String(value)))
+      : null;
+    if(value&&!selectedOption){
+      options.unshift({id:String(value),label:String(value)});
+    }
+    return <label className={className}>{label}<select name={name} defaultValue={selectedOption?.id||String(value||'')}><option value="">Select active store...</option>{options.map(option=><option key={option.id} value={option.id}>{option.label}</option>)}</select></label>;
   }
   if(type==='item'||type==='customer'||type==='supplier'||type==='employee'){
     const section=type==='item'?['items','products']:type==='customer'?['customers']:type==='supplier'?['suppliers']:['employees'];

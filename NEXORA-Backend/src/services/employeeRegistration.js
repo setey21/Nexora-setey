@@ -1,6 +1,7 @@
 import bcrypt from 'bcryptjs';
 import { randomUUID } from 'node:crypto';
 import { logCompanyAudit } from '../middleware/companyAuth.js';
+import { synchronizePartyDataStatus } from './partyData.js';
 
 function invalidReference(message, code) {
   const error = new Error(message);
@@ -125,13 +126,13 @@ export async function createCompanyEmployeeInTransaction(client, {
   }
 
   const name = data.fullName || data.name;
-  const partyData = {
+  const partyData = synchronizePartyDataStatus({
     ...data,
     name,
     fullName: name,
     phone: data.phone || data.mobilePhone || null,
     mobilePhone: data.mobilePhone || data.phone || null
-  };
+  }, data.status);
   const created = await client.query(`
     INSERT INTO public.erp_parties (company_id, party_type, code, name, data, status)
     VALUES ($1, 'EMPLOYEE', $2, $3, $4::jsonb, $5)

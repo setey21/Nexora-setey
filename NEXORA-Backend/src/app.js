@@ -17,6 +17,7 @@ import { createHealthRouter } from './routes/health.js';
 import { requestLogger } from './middleware/requestLogger.js';
 import { notFound } from './middleware/notFound.js';
 import { errorHandler } from './middleware/errorHandler.js';
+import { noStoreDynamicApi } from './middleware/dynamicApiCache.js';
 
 export function createApp(options = {}) {
   const app = express();
@@ -53,6 +54,10 @@ export function createApp(options = {}) {
   app.use(express.json({ limit: '1mb' }));
   app.use(cookieParser());
   app.use(requestLogger);
+  app.use('/api/v1/company', noStoreDynamicApi);
+  app.use('/api/v1/auth', noStoreDynamicApi);
+  app.use('/api/v1/admin', noStoreDynamicApi);
+  app.use('/api/v1/settings', noStoreDynamicApi);
   app.post('/api/v1/auth/login', superAdminLoginHandler);
   app.use('/api/v1/super-admin', superAdminRouter);
   app.use('/api/v1/company', companyRouter);
@@ -63,6 +68,7 @@ export function createApp(options = {}) {
   app.use('/api/v1/company', erpAccountingRouter);
   app.use('/api/v1/company', erpWarehouseRouter);
   app.use('/api/v1/company', erpSystemInfoRouter);
+  app.use('/api/v1/company', erpAccountingRouter);
   app.use('/api/v1/settings', generalSettingsRouter);
   app.get('/api/v1/system/health', systemHealthHandler);
   app.use('/api/v1/auth', companyRouter);

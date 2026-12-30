@@ -8,9 +8,10 @@ process.env.SESSION_SECRET = 'foundation-test-session-secret-at-least-32-charact
 process.env.DATABASE_URL = process.env.DATABASE_URL || 'postgresql://unused.invalid/neondb';
 process.env.TEST_DATABASE_URL = process.env.TEST_DATABASE_URL || 'postgresql://unused.invalid/nexora-test';
 
-const [{ createApp }, { validateEnvironment }] = await Promise.all([
+const [{ createApp }, { validateEnvironment }, { noStoreDynamicApi }] = await Promise.all([
   import('../src/app.js'),
-  import('../src/config/env.js')
+  import('../src/config/env.js'),
+  import('../src/middleware/dynamicApiCache.js')
 ]);
 
 async function withServer(app, callback) {
@@ -29,6 +30,28 @@ test('API starts and unknown routes are handled', async () => {
   await withServer(app, async baseUrl => {
     const unknown = await fetch(`${baseUrl}/api/v1/not-configured`);
     assert.equal(unknown.status, 404);
+  });
+});
+
+test('company API dynamic responses refuse conditional ETag caching', async () => {
+  const express = (await import('express')).default;
+  const app = express();
+  app.use('/api/v1/company', noStoreDynamicApi);
+  app.get('/api/v1/company/cache-test', (_req, res) => {
+    res.json({ success: true, data: { companyId: 'company-a' } });
+  });
+  await withServer(app, async baseUrl => {
+    const first = await fetch(`${baseUrl}/api/v1/company/cache-test`);
+    assert.equal(first.status, 200);
+    assert.match(first.headers.get('cache-control') || '', /no-store/);
+    const etag = first.headers.get('etag');
+    assert.ok(etag);
+
+    const second = await fetch(`${baseUrl}/api/v1/company/cache-test`, {
+      headers: { 'If-None-Match': etag }
+    });
+    assert.equal(second.status, 200);
+    assert.equal((await second.json()).data.companyId, 'company-a');
   });
 });
 

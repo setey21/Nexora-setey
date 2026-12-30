@@ -3,6 +3,8 @@ import { z } from 'zod';
 import { pool, query } from '../config/db.js';
 import { requireCompanyAuth, logCompanyAudit } from '../middleware/companyAuth.js';
 import { createStoreTransaction, storePermissionAliases, updateStoreTransaction } from '../services/storeOperations.js';
+import { normalizePartyStatus, sanitizePartyData, synchronizePartyDataStatus } from '../services/partyData.js';
+import { withCompanyReadOnlyTransaction } from '../database/transaction.js';
 
 const router = Router();
 router.use(requireCompanyAuth);
@@ -42,6 +44,10 @@ const storeSchema = z.object({
 });
 
 const uuidSchema = z.string().uuid();
+function partyResponseRow(row) {
+  if (!row) return row;
+  return { ...row, data: sanitizePartyData(row.data) };
+}
 function partyAuditValues(row) {
   return {
     id: row.id,
@@ -104,27 +110,28 @@ router.get('/parties', async (req, res) => {
       END ILIKE $4::text)
   `;
 
-  const [countRes, rowsRes] = await Promise.all([
-    query(`SELECT COUNT(*)::int AS total FROM public.erp_parties AS ep ${where}`, params),
-    query(`
-      SELECT ep.id, ep.company_id, ep.party_type, ep.code, ep.name, ep.data, ep.status, ep.created_at, ep.updated_at,
-             CASE WHEN ep.party_type = 'EMPLOYEE' THEN EXISTS (
-               SELECT 1 FROM public.company_memberships AS m
-               WHERE m.company_id = ep.company_id
-                 AND (m.employee_id = ep.id OR m.employee_code = ep.code)
-             ) ELSE false END AS login_account_linked
-      FROM public.erp_parties AS ep
-      ${where}
-      ORDER BY ${sort} ${order} NULLS LAST, ep.created_at DESC
-      LIMIT $6 OFFSET $7
-    `, [...params, pageSize, offset])
-  ]);
-
-  const total = countRes.rows[0].total;
+  const result = await withCompanyReadOnlyTransaction(companyId, async client => {
+    const [countRes, rowsRes] = await Promise.all([
+      client.query(`SELECT COUNT(*)::int AS total FROM public.erp_parties AS ep ${where}`, params),
+      client.query(`
+        SELECT ep.id, ep.company_id, ep.party_type, ep.code, ep.name, ep.data, ep.status, ep.created_at, ep.updated_at,
+               CASE WHEN ep.party_type = 'EMPLOYEE' THEN EXISTS (
+                 SELECT 1 FROM public.company_memberships AS m
+                 WHERE m.company_id = ep.company_id
+                   AND (m.employee_id = ep.id OR m.employee_code = ep.code)
+               ) ELSE false END AS login_account_linked
+        FROM public.erp_parties AS ep
+        ${where}
+        ORDER BY ${sort} ${order} NULLS LAST, ep.created_at DESC
+        LIMIT $6 OFFSET $7
+      `, [...params, pageSize, offset])
+    ]);
+    return { rows: rowsRes.rows, total: countRes.rows[0].total };
+  });
   res.json({
     success: true,
-    data: rowsRes.rows,
-    pagination: { page, pageSize, total, totalPages: Math.ceil(total / pageSize) }
+    data: result.rows.map(partyResponseRow),
+    pagination: { page, pageSize, total: result.total, totalPages: Math.ceil(result.total / pageSize) }
   });
 });
 
@@ -136,7 +143,7 @@ router.get('/parties/:id', async (req, res) => {
     WHERE company_id = $1 AND id = $2
   `, [req.companyAuth.company_id, req.params.id]);
   if (!result.rowCount) return res.status(404).json({ error: 'Party not found.' });
-  res.json({ success: true, data: result.rows[0] });
+  res.json({ success: true, data: partyResponseRow(result.rows[0]) });
 });
 
 router.post('/parties', async (req, res) => {
@@ -144,6 +151,13 @@ router.post('/parties', async (req, res) => {
   if (!parsed.success) return res.status(400).json({ error: parsed.error.issues });
 
   const { partyType, code, name, data = {}, status = 'ACTIVE' } = parsed.data;
+  let normalizedStatus;
+  try {
+    normalizedStatus = normalizePartyStatus(status);
+  } catch (error) {
+    return res.status(400).json({ error: error.message, code: 'INVALID_PARTY_STATUS' });
+  }
+  const normalizedData = synchronizePartyDataStatus(data, normalizedStatus);
   const companyId = req.companyAuth.company_id;
   const client = await pool.connect();
   try {
@@ -152,7 +166,7 @@ router.post('/parties', async (req, res) => {
       INSERT INTO public.erp_parties (company_id, party_type, code, name, data, status)
       VALUES ($1, $2, $3, $4, $5::jsonb, $6)
       RETURNING id, company_id, party_type, code, name, data, status, created_at, updated_at
-    `, [companyId, partyType, code || null, name, JSON.stringify(data), status]);
+    `, [companyId, partyType, code || null, name, JSON.stringify(normalizedData), normalizedStatus]);
 
     await logCompanyAudit(client, {
       companyId,
@@ -170,6 +184,15 @@ router.post('/parties', async (req, res) => {
   } catch (err) {
     await client.query('ROLLBACK');
     if (err.code === '23505') return res.status(409).json({ error: 'A party with this code and type already exists.' });
+    if (err.code === '23514') {
+      console.error('Party update violated database check constraint:', { constraint: err.constraint, detail: err.detail });
+      return res.status(400).json({
+        error: err.constraint === 'erp_parties_status_check'
+          ? 'Invalid employee status. Allowed values are ACTIVE and INACTIVE.'
+          : 'Invalid status or field value for this record.',
+        code: 'CHECK_CONSTRAINT_VIOLATION'
+      });
+    }
     throw err;
   } finally {
     client.release();
@@ -202,6 +225,18 @@ router.patch('/parties/:id', async (req, res) => {
       return res.status(400).json({ error: 'Party type cannot be changed after creation.' });
     }
 
+    let normalizedStatus = cur.status;
+    try {
+      normalizedStatus = normalizePartyStatus(parsed.data.status ?? cur.status);
+    } catch (error) {
+      await client.query('ROLLBACK');
+      return res.status(400).json({ error: error.message, code: 'INVALID_PARTY_STATUS' });
+    }
+    const mergedData = parsed.data.data !== undefined
+      ? { ...(cur.data || {}), ...sanitizePartyData(parsed.data.data) }
+      : sanitizePartyData(cur.data || {});
+    const normalizedData = synchronizePartyDataStatus(mergedData, normalizedStatus);
+
     const updated = await client.query(`
       UPDATE public.erp_parties
       SET code = $3,
@@ -216,11 +251,12 @@ router.patch('/parties/:id', async (req, res) => {
       req.params.id,
       parsed.data.code !== undefined ? parsed.data.code : cur.code,
       parsed.data.name ?? cur.name,
-      JSON.stringify(parsed.data.data !== undefined ? { ...(cur.data || {}), ...parsed.data.data } : (cur.data || {})),
-      parsed.data.status ?? cur.status
+      JSON.stringify(normalizedData),
+      normalizedStatus
     ]);
 
     if (cur.party_type === 'EMPLOYEE' && parsed.data.status !== undefined) {
+      const membershipStatus = updated.rows[0].status === 'INACTIVE' ? 'SUSPENDED' : updated.rows[0].status;
       const memberships = await client.query(`
         UPDATE public.company_memberships
         SET status = $3::varchar,
@@ -229,7 +265,7 @@ router.patch('/parties/:id', async (req, res) => {
             updated_at = NOW()
         WHERE company_id = $1 AND (employee_id = $2 OR employee_code = $4)
         RETURNING id
-      `, [companyId, cur.id, updated.rows[0].status, cur.code]);
+      `, [companyId, cur.id, membershipStatus, cur.code]);
       const membershipIds = memberships.rows.map(row => row.id);
       loginAccountLinked = membershipIds.length > 0;
       if (updated.rows[0].status === 'INACTIVE' && membershipIds.length) {
@@ -257,6 +293,15 @@ router.patch('/parties/:id', async (req, res) => {
   } catch (err) {
     await client.query('ROLLBACK');
     if (err.code === '23505') return res.status(409).json({ error: 'A party with this code and type already exists.' });
+    if (err.code === '23514') {
+      console.error('Party update violated database check constraint:', { constraint: err.constraint, detail: err.detail });
+      return res.status(400).json({
+        error: err.constraint === 'erp_parties_status_check'
+          ? 'Invalid employee status. Allowed values are ACTIVE and INACTIVE.'
+          : 'Invalid status or field value for this record.',
+        code: 'CHECK_CONSTRAINT_VIOLATION'
+      });
+    }
     throw err;
   } finally {
     client.release();
@@ -279,7 +324,14 @@ router.delete('/parties/:id', async (req, res) => {
       return res.status(404).json({ error: 'Party not found.' });
     }
     const result = await client.query(`
-      UPDATE public.erp_parties SET status = 'INACTIVE', updated_at = NOW()
+      UPDATE public.erp_parties
+      SET status = 'INACTIVE',
+          data = jsonb_set(
+            COALESCE(data, '{}'::jsonb) - 'password' - 'passwordHash' - 'password_hash'
+              - 'accountPassword' - 'initialPassword' - 'confirmPassword',
+            '{status}', '\"INACTIVE\"'::jsonb, true
+          ),
+          updated_at = NOW()
       WHERE company_id = $1 AND id = $2
       RETURNING id, company_id, party_type, code, name, data, status, created_at, updated_at
     `, [companyId, req.params.id]);
@@ -310,12 +362,12 @@ router.delete('/parties/:id', async (req, res) => {
 router.get('/stores', requirePermission(storePermissionAliases.read), async (req, res) => {
   const companyId = req.companyAuth.company_id;
   const status = req.query.status ? String(req.query.status).toUpperCase() : null;
-  const result = await query(`
+  const result = await withCompanyReadOnlyTransaction(companyId, async client => client.query(`
     SELECT id, company_id, code, name, data, status, created_at, updated_at
     FROM public.erp_stores
     WHERE company_id = $1 AND ($2::text IS NULL OR status = $2)
     ORDER BY name ASC
-  `, [companyId, status]);
+  `, [companyId, status]));
   res.json({ success: true, data: result.rows });
 });
 

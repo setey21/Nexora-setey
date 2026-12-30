@@ -159,13 +159,37 @@ function createTestApp({ pool, permissionAllowed = true } = {}) {
 }
 
 async function withServer(app, callback) {
-  const server = app.listen(0);
-  await new Promise(resolve => server.once('listening', resolve));
+  const server = app.listen(0, '127.0.0.1');
+  await new Promise((resolve, reject) => {
+    server.once('listening', resolve);
+    server.once('error', reject);
+  });
+  const address = server.address();
+  assert.ok(address && typeof address === 'object', 'Test server did not expose a TCP address.');
+  assert.ok(Number.isInteger(address.port) && address.port > 0, 'Test server returned an invalid port.');
   try {
-    await callback(`http://127.0.0.1:${server.address().port}`);
+    await callback(`http://127.0.0.1:${address.port}`);
   } finally {
-    await new Promise(resolve => server.close(resolve));
+    await new Promise((resolve, reject) => {
+      server.close(error => error ? reject(error) : resolve());
+    });
   }
+}
+
+async function fetchLoopback(url, options) {
+  let lastError;
+  for (let attempt = 1; attempt <= 3; attempt += 1) {
+    try {
+      return await fetch(url, options);
+    } catch (error) {
+      lastError = error;
+      if (error?.cause?.code !== 'BAD_PORT' && !String(error?.cause?.message || '').includes('bad port')) {
+        throw error;
+      }
+      if (attempt < 3) await new Promise(resolve => setTimeout(resolve, 10 * attempt));
+    }
+  }
+  throw lastError;
 }
 
 test('backup validator rejects unsupported versions and another company identity', () => {
@@ -191,7 +215,7 @@ test('backup checksum detects payload changes', () => {
 test('backup routes reject an unauthenticated request before database access', async () => {
   const mock = createMockPool();
   await withServer(createTestApp({ pool: mock.pool }), async baseUrl => {
-    const response = await fetch(`${baseUrl}/api/v1/company/backups`);
+    const response = await fetchLoopback(`${baseUrl}/api/v1/company/backups`);
     assert.equal(response.status, 401);
     assert.equal((await response.json()).error, 'Company authentication required.');
   });
@@ -200,7 +224,7 @@ test('backup routes reject an unauthenticated request before database access', a
 
 test('mounted company backup API returns the real authentication error without a session cookie', async () => {
   await withServer(createApp(), async baseUrl => {
-    const response = await fetch(`${baseUrl}/api/v1/company/backups`);
+    const response = await fetchLoopback(`${baseUrl}/api/v1/company/backups`);
     assert.equal(response.status, 401);
     assert.equal((await response.json()).error, 'Company authentication required.');
   });
@@ -208,7 +232,7 @@ test('mounted company backup API returns the real authentication error without a
 
 test('backup CORS preflight allows creation and exposes the download filename header', async () => {
   await withServer(createApp(), async baseUrl => {
-    const response = await fetch(`${baseUrl}/api/v1/company/backups`, {
+    const response = await fetchLoopback(`${baseUrl}/api/v1/company/backups`, {
       method: 'OPTIONS',
       headers: {
         Origin: 'http://localhost:5173',
@@ -225,7 +249,7 @@ test('backup CORS preflight allows creation and exposes the download filename he
 test('backup routes enforce server-side permission checks', async () => {
   const mock = createMockPool();
   await withServer(createTestApp({ pool: mock.pool, permissionAllowed: false }), async baseUrl => {
-    const response = await fetch(`${baseUrl}/api/v1/company/backups`, {
+    const response = await fetchLoopback(`${baseUrl}/api/v1/company/backups`, {
       headers: { 'x-test-company-id': companyA.company_id }
     });
     assert.equal(response.status, 403);
@@ -236,7 +260,7 @@ test('backup routes enforce server-side permission checks', async () => {
 test('creation writes a verified company-scoped backup and download returns a file', async () => {
   const mock = createMockPool();
   await withServer(createTestApp({ pool: mock.pool }), async baseUrl => {
-    const createdResponse = await fetch(`${baseUrl}/api/v1/company/backups`, {
+    const createdResponse = await fetchLoopback(`${baseUrl}/api/v1/company/backups`, {
       method: 'POST',
       headers: {
         'x-test-company-id': companyA.company_id,
@@ -255,7 +279,7 @@ test('creation writes a verified company-scoped backup and download returns a fi
     assert.equal(mock.state.backup.version, 2);
     assert.equal(companyBackupShapeError(mock.state.backup, companyA.company_id), null);
 
-    const downloadResponse = await fetch(`${baseUrl}/api/v1/company/backups/backup-a/download`, {
+    const downloadResponse = await fetchLoopback(`${baseUrl}/api/v1/company/backups/backup-a/download`, {
       headers: { 'x-test-company-id': companyA.company_id }
     });
     assert.equal(downloadResponse.status, 200);
@@ -270,7 +294,7 @@ test('creation writes a verified company-scoped backup and download returns a fi
 test('creation fails closed when the database schema is missing a required backup table', async () => {
   const mock = createMockPool({ missingTable: 'erp_item' });
   await withServer(createTestApp({ pool: mock.pool }), async baseUrl => {
-    const response = await fetch(`${baseUrl}/api/v1/company/backups`, {
+    const response = await fetchLoopback(`${baseUrl}/api/v1/company/backups`, {
       method: 'POST',
       headers: {
         'x-test-company-id': companyA.company_id,
@@ -287,7 +311,7 @@ test('creation fails closed when the database schema is missing a required backu
 test('creation resolves the recognized migration-era table name variants', async () => {
   const mock = createMockPool({ useMigrationTableNames: true });
   await withServer(createTestApp({ pool: mock.pool }), async baseUrl => {
-    const response = await fetch(`${baseUrl}/api/v1/company/backups`, {
+    const response = await fetchLoopback(`${baseUrl}/api/v1/company/backups`, {
       method: 'POST',
       headers: {
         'x-test-company-id': companyA.company_id,
@@ -306,7 +330,7 @@ test('company A cannot download company B backup', async () => {
   const mock = createMockPool({ backupCompanyId: 'company-b' });
   mock.state.backup = emptyBackup('company-b');
   await withServer(createTestApp({ pool: mock.pool }), async baseUrl => {
-    const response = await fetch(`${baseUrl}/api/v1/company/backups/backup-b/download`, {
+    const response = await fetchLoopback(`${baseUrl}/api/v1/company/backups/backup-b/download`, {
       headers: { 'x-test-company-id': companyA.company_id }
     });
     assert.equal(response.status, 404);
@@ -320,7 +344,7 @@ test('failed restore rolls back and reports a conflict', async () => {
   const backup = emptyBackup();
   backup.data.erp_item.push({ id: 'item-a', company_id: companyA.company_id, name: 'Item A' });
   await withServer(createTestApp({ pool: mock.pool }), async baseUrl => {
-    const response = await fetch(`${baseUrl}/api/v1/company/backups/restore`, {
+    const response = await fetchLoopback(`${baseUrl}/api/v1/company/backups/restore`, {
       method: 'POST',
       headers: {
         'x-test-company-id': companyA.company_id,
@@ -353,7 +377,7 @@ test('restore rejects child references missing from its same-company parent snap
     document_id: 'document-from-another-company'
   });
   await withServer(createTestApp({ pool: mock.pool }), async baseUrl => {
-    const response = await fetch(`${baseUrl}/api/v1/company/backups/restore`, {
+    const response = await fetchLoopback(`${baseUrl}/api/v1/company/backups/restore`, {
       method: 'POST',
       headers: {
         'x-test-company-id': companyA.company_id,
@@ -371,7 +395,7 @@ test('restore rejects child references missing from its same-company parent snap
 test('restore rejects unsupported backup versions before opening a database transaction', async () => {
   const mock = createMockPool();
   await withServer(createTestApp({ pool: mock.pool }), async baseUrl => {
-    const response = await fetch(`${baseUrl}/api/v1/company/backups/restore`, {
+    const response = await fetchLoopback(`${baseUrl}/api/v1/company/backups/restore`, {
       method: 'POST',
       headers: {
         'x-test-company-id': companyA.company_id,
@@ -388,7 +412,7 @@ test('restore rejects unsupported backup versions before opening a database tran
 test('successful restore commits under the authenticated company context', async () => {
   const mock = createMockPool();
   await withServer(createTestApp({ pool: mock.pool }), async baseUrl => {
-    const response = await fetch(`${baseUrl}/api/v1/company/backups/restore`, {
+    const response = await fetchLoopback(`${baseUrl}/api/v1/company/backups/restore`, {
       method: 'POST',
       headers: {
         'x-test-company-id': companyA.company_id,

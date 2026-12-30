@@ -10,7 +10,7 @@ export function validateEnvironment(environment = process.env) {
 
   const databaseUrl = nodeEnv === 'test'
     ? environment.TEST_DATABASE_URL?.trim()
-    : environment.DATABASE_URL?.trim();
+    : (environment.COMPANY_DATABASE_URL || environment.DATABASE_URL)?.trim();
   const databaseKey = nodeEnv === 'test' ? 'TEST_DATABASE_URL' : 'DATABASE_URL';
 
   if (!databaseUrl) throw new Error(`${databaseKey} is required when NODE_ENV=${nodeEnv}.`);

@@ -10,7 +10,9 @@ import { clearCompanyContextOnConnect } from '../services/companyContext.js';
 
 export function databaseConnectionConfig(environment = process.env) {
   const testMode = environment.NODE_ENV === 'test';
-  const connectionString = (testMode ? environment.TEST_DATABASE_URL : environment.DATABASE_URL)?.trim();
+  const connectionString = (testMode
+    ? environment.TEST_DATABASE_URL
+    : environment.COMPANY_DATABASE_URL || environment.DATABASE_URL)?.trim();
   if (testMode && !connectionString) {
     throw new Error('TEST_DATABASE_URL is required when NODE_ENV=test. Production DATABASE_URL will not be used.');
   }

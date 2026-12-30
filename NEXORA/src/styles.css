@@ -739,11 +739,18 @@ table{width:100%;border-collapse:collapse;font-variant-numeric:tabular-nums}th,t
 .trade-element-selector{width:100%;min-width:150px}
 .trade-element-selector input{display:block;width:100%;min-width:0!important;height:36px;padding:0 8px;border:1px solid var(--line);border-radius:6px;background:#fff;color:var(--ink);font-size:12px}
 .trade-element-selector input:focus{border-color:#96bd42;outline:none;box-shadow:var(--focus-ring)}
+.trade-element-selector input:disabled{
+  cursor:not-allowed;
+  border-color:#d6e0e8;
+  background:#f3f6f8;
+  color:#7b8997;
+  opacity:1
+}
 .trade-element-options{position:fixed;z-index:150;overflow-y:auto;border:1px solid var(--line);border-radius:8px;background:#fff;box-shadow:var(--shadow-float);padding:4px}
 .trade-element-options button{display:flex;width:100%;min-height:42px;align-items:center;justify-content:space-between;gap:12px;padding:7px 9px;border:0;border-radius:6px;background:#fff;text-align:left;color:var(--ink);font-size:13px}
 .trade-element-options button:hover,.trade-element-options button[aria-selected="true"]{background:#f2f7e9}
 .trade-element-options button small{color:var(--muted);font-size:11px;white-space:nowrap}
-.trade-element-no-results{padding:10px;color:var(--muted);font-size:12px}
+.trade-element-no-results{padding:10px 12px;color:#6f7d8c;font-size:12px;line-height:1.45}
 .trade-elements-add{display:flex;justify-content:flex-start}
 .trade-elements-add button{display:inline-flex;align-items:center;justify-content:center;gap:8px;min-height:42px;padding:9px 16px;border:1px solid #d5e6b2;border-radius:var(--radius-sm);background:#f5faeb;color:#34521b;font-size:14px;font-weight:var(--weight-semibold)}
 .trade-elements-add button:hover:not(:disabled){background:#edf6dd;border-color:#bdd78f}
@@ -751,11 +758,33 @@ table{width:100%;border-collapse:collapse;font-variant-numeric:tabular-nums}th,t
 .trade-elements-add svg{width:17px;height:17px}
 .voucher-item-entry{display:grid;gap:10px;padding:12px;border:1px solid #dde5ec;border-radius:10px;background:#fbfcfd}
 .voucher-store-stock{display:grid;grid-template-columns:minmax(180px,1fr) auto;gap:10px;align-items:stretch}
+.voucher-empty-items{padding:10px 12px;border:1px solid #d7e0ea;border-radius:8px;background:#f8fafc;color:#536274;font-size:13px;line-height:1.5}
 .voucher-store-stock>div{display:grid;gap:3px;justify-content:start;padding:8px 10px;border:1px solid #e2e8ed;border-radius:8px;background:#fff}
 .voucher-store-stock span,.voucher-transfer-balance span,.voucher-item-entry-grid label span,.voucher-entry-product>span,.voucher-entry-calculation span,.voucher-entry-projected span{color:#6e7d8d;font-size:10px;font-weight:800;text-transform:uppercase;letter-spacing:.04em}
 .voucher-store-stock strong{font-size:13px}
 .voucher-store-stock .voucher-stock-balance{min-width:180px;grid-template-columns:1fr;align-content:center;border-color:#b9d7ba;background:#edf7ef;color:#315f3a}
 .voucher-stock-balance strong{font-size:17px;font-variant-numeric:tabular-nums}
+.business-voucher-module .error-banner{
+  display:flex;
+  align-items:center;
+  min-height:42px;
+  margin:8px 0;
+  border:1px solid #fecaca;
+  border-radius:8px;
+  font-weight:650;
+  box-shadow:0 4px 14px rgba(153,27,27,.06);
+}
+.business-voucher-module .sales-voucher-header{
+  grid-template-columns:repeat(5,minmax(160px,1fr));
+  gap:8px 10px;
+}
+.business-voucher-module .sales-voucher-header label{
+  min-width:0;
+}
+.business-voucher-module .sales-voucher-header input,
+.business-voucher-module .sales-voucher-header select{
+  min-height:38px;
+}
 .voucher-transfer-balance{display:grid;grid-template-columns:repeat(2,minmax(160px,1fr));gap:8px}
 .voucher-transfer-balance>div{display:flex;justify-content:space-between;gap:12px;padding:8px 10px;border:1px solid #bfdaec;border-radius:8px;background:#edf6fb}
 .voucher-item-entry-grid{display:grid;grid-template-columns:minmax(220px,1.6fr) repeat(3,minmax(90px,.7fr)) minmax(120px,.8fr) minmax(130px,.8fr) auto;gap:8px;align-items:end}
@@ -1273,3 +1302,202 @@ table th{padding-top:7px;padding-bottom:7px}
 .super-admin-modal[aria-labelledby="admin-security-action-title"] input{height:42px;border:1px solid var(--line);border-radius:8px;padding:0 11px;background:#fff}
 @media(max-width:900px){.password-recovery-page{grid-template-columns:minmax(0,1fr)}.password-recovery-card{justify-self:center}}
 @media(max-width:700px){.password-management-panel .filter-bar{grid-template-columns:minmax(0,1fr)}.password-recovery-strength{grid-template-columns:minmax(0,1fr)}}
+
+/* =========================================================
+   NEXORA Enterprise UI/UX Polish, Transitions & Accessibility
+   ========================================================= */
+:root {
+  --nexora-navy: #101E30;
+  --nexora-navy-2: #16283D;
+  --nexora-lime: #B7F52A;
+  --nexora-lime-hover: #a5e61e;
+  --nexora-bg: #F4F6F9;
+  --nexora-transition: 180ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+@keyframes nexoraFadeIn {
+  from { opacity: 0; transform: translateY(6px); }
+  to { opacity: 1; transform: translateY(0); }
+}
+
+@keyframes nexoraModalIn {
+  from { opacity: 0; transform: scale(0.97) translateY(8px); }
+  to { opacity: 1; transform: scale(1) translateY(0); }
+}
+
+/* Smooth page & modal entrances */
+.panel, .dashboard-card, .settings-section {
+  animation: nexoraFadeIn 220ms ease-out;
+  transition: box-shadow var(--nexora-transition), border-color var(--nexora-transition), transform var(--nexora-transition);
+}
+
+.modal, .super-admin-modal {
+  animation: nexoraModalIn 200ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+/* Consistent interactive feedback for buttons */
+button, .btn, a.nav-item {
+  transition: background-color var(--nexora-transition), color var(--nexora-transition), border-color var(--nexora-transition), box-shadow var(--nexora-transition), transform 120ms ease;
+}
+
+button:active:not(:disabled), .btn:active:not(:disabled) {
+  transform: scale(0.98);
+}
+
+button.primary:hover:not(:disabled) {
+  filter: brightness(0.96);
+  box-shadow: 0 4px 12px rgba(183, 245, 42, 0.28);
+}
+
+button:focus-visible, input:focus-visible, select:focus-visible, textarea:focus-visible, a:focus-visible {
+  outline: 2px solid var(--nexora-navy);
+  outline-offset: 2px;
+}
+
+/* Table row hover & responsive overflow */
+.table-wrap {
+  overflow-x: auto;
+  -webkit-overflow-scrolling: touch;
+}
+
+.table-wrap tbody tr {
+  transition: background-color 140ms ease;
+}
+
+.table-wrap tbody tr:hover {
+  background-color: #f8fafc;
+}
+
+/* Subtle card lift for KPI / summary tiles */
+.stat-card:hover, .kpi-card:hover {
+  transform: translateY(-2px);
+  box-shadow: 0 8px 20px rgba(16, 30, 48, 0.08);
+}
+
+/* Touch-friendly targets on tablet and mobile */
+@media (max-width: 768px) {
+  button, .btn, select, input[type="text"], input[type="email"], input[type="number"], input[type="password"] {
+    min-height: 44px;
+  }
+  .form-actions {
+    flex-direction: column-reverse;
+    align-items: stretch;
+  }
+  .form-actions button {
+    width: 100%;
+  }
+}
+
+/* Respect user motion preferences */
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
+}
+
+/* =========================================================
+   Employee Registration & Tactile Button Color Feedback
+   ========================================================= */
+.employee-login-card,
+.item-registration-card {
+  border: 1px solid #e2e8f0;
+  border-radius: 12px;
+  padding: 1rem 1.15rem;
+  background: linear-gradient(180deg, #f8fafc 0%, #ffffff 100%);
+  transition: border-color 180ms ease, box-shadow 180ms ease, transform 180ms ease;
+}
+
+.employee-login-card:hover,
+.item-registration-card:hover {
+  border-color: #cbd5e1;
+  box-shadow: 0 6px 18px rgba(16, 30, 48, 0.06);
+}
+
+/* Crisp focus glow on form fields */
+.form-grid input:focus,
+.form-grid select:focus,
+.form-grid textarea:focus {
+  border-color: #101E30 !important;
+  box-shadow: 0 0 0 3px rgba(183, 245, 42, 0.45) !important;
+  transition: border-color 150ms ease, box-shadow 150ms ease;
+}
+
+/* Distinct hover + active click color transitions for every button */
+button.primary {
+  background-color: #B7F52A;
+  color: #101E30;
+  font-weight: 700;
+  border: 1px solid #a0de1a;
+}
+
+button.primary:hover:not(:disabled) {
+  background-color: #9fe019;
+  color: #0b1624;
+  transform: translateY(-1px);
+  box-shadow: 0 6px 16px rgba(159, 224, 25, 0.35);
+}
+
+button.primary:active:not(:disabled) {
+  background-color: #101E30;
+  color: #B7F52A;
+  border-color: #101E30;
+  transform: translateY(0) scale(0.97);
+}
+
+button.danger:hover:not(:disabled) {
+  background-color: #dc2626;
+  color: #ffffff;
+  border-color: #b91c1c;
+  transform: translateY(-1px);
+}
+
+button.danger:active:not(:disabled) {
+  background-color: #991b1b;
+  color: #ffffff;
+  transform: translateY(0) scale(0.97);
+}
+
+button:not(.primary):not(.danger):hover:not(:disabled) {
+  background-color: #eef2f7;
+  border-color: #94a3b8;
+  color: #101E30;
+}
+
+button:not(.primary):not(.danger):active:not(:disabled) {
+  background-color: #16283D;
+  color: #B7F52A;
+  border-color: #16283D;
+  transform: scale(0.97);
+}
+
+/* Smooth checkbox hover/scale feedback */
+input[type="checkbox"] {
+  cursor: pointer;
+  accent-color: #101E30;
+  transition: transform 120ms ease;
+}
+
+input[type="checkbox"]:active {
+  transform: scale(0.9);
+}
+
+/* Fix ALL checkboxes inside form-grid / settings modals so they never stretch */
+input[type="checkbox"],
+.form-grid input[type="checkbox"],
+.modal input[type="checkbox"],
+.settings-section input[type="checkbox"] {
+  width: 18px !important;
+  height: 18px !important;
+  min-width: 18px !important;
+  min-height: 18px !important;
+  max-width: 18px !important;
+  max-height: 18px !important;
+  padding: 0 !important;
+  margin: 0 !important;
+  flex: 0 0 18px !important;
+  cursor: pointer;
+  accent-color: #101E30;
+}

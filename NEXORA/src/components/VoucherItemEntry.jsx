@@ -227,6 +227,13 @@ export default function VoucherItemEntry({
 
   return (
     <section className="voucher-item-entry">
+      {!items.length && (
+        <div className="voucher-empty-items" role="status">
+          No active items or products are registered for this company. Open
+          <strong> Business Libraries &gt; Item or Product </strong>
+          to register them before creating this transaction.
+        </div>
+      )}
       <div className="voucher-store-stock">
         <div>
           <span>Selected Store / Warehouse</span>
@@ -250,8 +257,8 @@ export default function VoucherItemEntry({
             items={items}
             value={draft.itemKey || ''}
             ariaLabel="Trade Element Finder"
-            placeholder="Search and select product..."
-            disabled={disabled}
+            placeholder={items.length ? 'Search and select item/product...' : 'No active items for this company'}
+            disabled={disabled || !items.length}
             onSelect={selectItem}
           />
         </div>

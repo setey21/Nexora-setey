@@ -115,6 +115,11 @@ test('valid employee and login creation uses authenticated company references in
   assert.equal(result.account.membershipId, membershipId);
   assert.equal(result.account.status, 'ACTIVE');
   assert.deepEqual(result.account.roleIds, [roleId]);
+  const partyInsert = pool.calls.find(call => call.sql.includes('INSERT INTO public.erp_parties'));
+  const partyData = JSON.parse(partyInsert.params[3]);
+  assert.equal(Object.hasOwn(partyData, 'password'), false);
+  assert.equal(Object.hasOwn(partyData, 'passwordHash'), false);
+  assert.equal(partyData.status, 'ACTIVE');
   assert.ok(pool.calls.some(call => call.sql === 'COMMIT'));
   assert.ok(pool.calls.every(call => !call.sql.includes('INSERT INTO public.company_memberships')
     || call.params[0] === companyId));

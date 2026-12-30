@@ -71,7 +71,24 @@ const libraryDefinitions = {
     fields: [
       { key: 'code', label: 'Store Code', required: true },
       { key: 'name', label: 'Store Name', required: true },
-      { key: 'storeType', label: 'Store Type', required: true },
+      {
+        key: 'storeType',
+        label: 'Store Type',
+        type: 'select',
+        options: [
+          'Main Store',
+          'Warehouse',
+          'Branch Store',
+          'Retail Shop',
+          'Raw Material Store',
+          'Finished Goods Store',
+          'Transit Store',
+          'Damaged / Quarantine Store',
+          'Consumables Store',
+          'Other'
+        ],
+        required: true
+      },
       { key: 'location', label: 'Store Location' },
       { key: 'manager', label: 'Store Manager / Responsible Employee', type: 'employee' },
       { key: 'description', label: 'Description', type: 'textarea' },
